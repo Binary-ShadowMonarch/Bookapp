@@ -15,6 +15,7 @@ services:
       - frontend
     networks:
       - internal
+      - proxy
 
   # SvelteKit Frontend Service
   frontend:
@@ -155,3 +156,6 @@ volumes:
 networks:
   internal:
     driver: bridge
+  proxy:
+      external: true
+      name: proxy
