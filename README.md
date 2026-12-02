@@ -224,7 +224,7 @@ I deployed this on Oracle Cloud Free Tier with Ubuntu server and CloudPanel whic
 
 ## CI/CD (GitHub Actions)
 
-This repository now includes a GitHub Actions pipeline for CI and CD:
+This repository includes a GitHub Actions pipeline for CI and CD:
 
 GHCR note: you do not need a separate GHCR account; GHCR uses your existing GitHub account/organization.
 
@@ -241,7 +241,7 @@ GHCR note: you do not need a separate GHCR account; GHCR uses your existing GitH
     - Builds and pushes multi-arch images (`linux/amd64`, `linux/arm64`) to GHCR:
         - `ghcr.io/<owner>/bookapp-frontend`
         - `ghcr.io/<owner>/bookapp-backend`
-    - Deploys on a self-hosted Linux runner with label `bookapp-prod`
+    - Deploys from GitHub-hosted runners (`ubuntu-latest`) over SSH to the VPS — the VPS **never builds** anything and **never runs a self-hosted runner**
 
 - `docker-compose.prod.yml`
     - Production override that switches frontend/backend to GHCR images
@@ -249,24 +249,18 @@ GHCR note: you do not need a separate GHCR account; GHCR uses your existing GitH
 
 ### One-time setup for CD
 
-1. Install and register a self-hosted GitHub runner on your Ubuntu server.
-2. Add the runner label `bookapp-prod` and ensure only your production runner has that label.
-3. Ensure the runner user can run Docker commands (for example, in the `docker` group).
-4. Keep your production env file on the server (example: `/opt/bookapp/.env`) with the same keys used by this project.
-5. In GitHub repository settings, add Actions variables:
-     - `BOOKAPP_ENV_FILE` = absolute path to the server env file (example: `/opt/bookapp/.env`)
-    - `BOOKAPP_SMOKE_URL` = optional frontend smoke URL (default: `http://localhost:4353/`)
-    - `BOOKAPP_API_SMOKE_URL` = optional backend smoke URL (default: `http://localhost:4353/api/healthz`)
-6. Enable branch protection on your default branch (`master`) and require the CI checks from `.github/workflows/ci.yml` before merge.
-7. Merge changes to your default branch (`master`) to trigger automated CD.
-
-Note: CD checkout on the self-hosted runner is configured with `clean: false` to avoid failures from leftover root-owned files in persistent workspaces.
-
-Deployment command used by the workflow:
-
-```bash
-docker compose --env-file "$BOOKAPP_ENV_FILE" -f docker-compose.yml -f docker-compose.prod.yml up -d --no-build
-```
+1. Prepare the VPS with a `deploy` user (no password, no sudo) in the `docker` group. Create `/opt/bookapp` owned by `deploy:deploy`. The `.env` file goes in `/opt/bookapp/.env` (mode 600).
+2. SSH hardening on the VPS: key-only login, `PermitRootLogin no`, `PasswordAuthentication no`, `fail2ban`. Port 22 must be reachable from the internet.
+3. On your machine, generate an ed25519 key: `ssh-keygen -t ed25519 -f bookapp_deploy -N ""`. Put the **public** key in `/home/deploy/.ssh/authorized_keys` prefixed with `restrict `. The private key goes only into a GitHub secret.
+4. Get the VPS host key fingerprint: `ssh-keyscan -p 22 <vps-host>`. That output becomes the `DEPLOY_KNOWN_HOSTS` secret.
+5. In GitHub repository settings > Environments > new environment `production`:
+   - Deployment branches: selected branches, `master` only
+   - Secrets: `DEPLOY_HOST`, `DEPLOY_USER` (`deploy`), `DEPLOY_SSH_KEY`, `DEPLOY_KNOWN_HOSTS`
+   - Variables: `DEPLOY_PATH` (`/opt/bookapp`), `BOOKAPP_SMOKE_URL` (`https://books.saurabp.com.np/`), `BOOKAPP_API_SMOKE_URL` (`https://books.saurabp.com.np/api/healthz`)
+6. Delete the old repository variable `BOOKAPP_ENV_FILE` (no longer used).
+7. Settings > Actions > General: fork PR workflows require approval; default workflow permissions read-only.
+8. Enable branch protection on `master` and require the CI checks from `.github/workflows/ci.yml` before merge.
+9. Merge changes to `master` to trigger automated CD.
 
 ### Rollback
 

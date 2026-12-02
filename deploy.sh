@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# LEGACY: manual deploy for the old server, not used by CD
 # deploy.sh - Pull latest code and rebuild Docker containers
 
 # Exit immediately if a command exits with a non-zero status,
