@@ -11,6 +11,7 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"sort"
 	"strconv"
 	"strings"
 )
@@ -18,8 +19,11 @@ import (
 // LibraryResponse is what I send back when someone asks for their library
 // contains a list of files and the total count
 type LibraryResponse struct {
-	Files []FileInfo `json:"files"`
-	Total int        `json:"total"`
+	Files   []FileInfo `json:"files"`
+	Total   int        `json:"total"`
+	Limit   int        `json:"limit"`
+	Offset  int        `json:"offset"`
+	HasMore bool       `json:"has_more"`
 }
 
 // FileInfo represents a single book file in the library
@@ -81,16 +85,56 @@ func handleGetLibrary(svc *auth.Service, w http.ResponseWriter, r *http.Request)
 
 	log.Printf("DEBUG: Found %d files for user %d", len(objects), user.ID)
 
+	// Sort by key ascending for stable ordering (important for pagination)
+	// Note: storage.List caps at 10,000 entries; quota keeps users far below this.
+	sort.Slice(objects, func(i, j int) bool {
+		return objects[i].Key < objects[j].Key
+	})
+
+	// Pagination: limit (default 100, max 200) and offset
+	const (
+		defaultLimit = 100
+		maxLimit     = 200
+	)
+	limit := defaultLimit
+	if v := r.URL.Query().Get("limit"); v != "" {
+		if parsed, err := strconv.Atoi(v); err == nil && parsed > 0 {
+			limit = parsed
+		}
+	}
+	if limit > maxLimit {
+		limit = maxLimit
+	}
+
+	offset := 0
+	if v := r.URL.Query().Get("offset"); v != "" {
+		if parsed, err := strconv.Atoi(v); err == nil && parsed >= 0 {
+			offset = parsed
+		}
+	}
+
+	total := len(objects)
+	hasMore := false
+	end := offset + limit
+	if end > total {
+		end = total
+	} else {
+		hasMore = true
+	}
+
+	// Slice for pagination
+	pageObjects := objects[offset:end]
+
 	// convert the raw URLs into nice FileInfo objects
-	// I also create proxy URLs so users can't see my storage setup
-	files := make([]FileInfo, len(objects))
-	for i, obj := range objects {
+	// Use obj.Key as stable ID (doesn't change when other files are deleted)
+	files := make([]FileInfo, len(pageObjects))
+	for i, obj := range pageObjects {
 		filename := obj.Key
 		proxyURL := fmt.Sprintf("/api/protected/files/%s/%s", svc.UserBucketName(user.ID), filename)
 		files[i] = FileInfo{
-			ID:       strconv.Itoa(i), // using index as ID for now, might change later
+			ID:       filename, // stable ID = object key
 			Name:     filename,
-			URL:      proxyURL, // this is the URL the frontend will use to read the book
+			URL:      proxyURL,
 			Size:     obj.Size,
 			MimeType: obj.ContentType,
 		}
@@ -98,11 +142,14 @@ func handleGetLibrary(svc *auth.Service, w http.ResponseWriter, r *http.Request)
 
 	// send back the library data as JSON
 	response := LibraryResponse{
-		Files: files,
-		Total: len(files),
+		Files:   files,
+		Total:   total,
+		Limit:   limit,
+		Offset:  offset,
+		HasMore: hasMore,
 	}
 
-	log.Printf("DEBUG: Sending library response with %d files", len(files))
+	log.Printf("DEBUG: Sending library response with %d files (total=%d, limit=%d, offset=%d, has_more=%v)", len(files), total, limit, offset, hasMore)
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(response)
 }
@@ -403,6 +450,30 @@ func FileProxyHandler(svc *auth.Service) http.HandlerFunc {
 		// stream the file content to the user
 		log.Printf("DEBUG: Streaming file %s to user %d", objectName, user.ID)
 		io.Copy(w, obj.Body)
+	}
+}
+
+// FilesHandler handles GET (download) and DELETE for /files/.
+// Replaces the separate FileProxyHandler and FileHandler routes.
+func FilesHandler(svc *auth.Service) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method {
+		case http.MethodGet:
+			FileProxyHandler(svc)(w, r)
+		case http.MethodDelete:
+			DeleteFileHandler(svc)(w, r)
+		default:
+			w.Header().Set("Allow", "GET, DELETE")
+			log.Printf("DEBUG: Files method not allowed: %s", r.Method)
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		}
+	}
+}
+
+// DeleteFileHandler is the exported handler for DELETE /files/{bucket}/{object}
+func DeleteFileHandler(svc *auth.Service) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		handleDeleteFile(svc, w, r)
 	}
 }
 

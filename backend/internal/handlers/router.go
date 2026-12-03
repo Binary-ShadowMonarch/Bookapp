@@ -50,8 +50,8 @@ func NewRouter(svc *auth.Service) http.Handler {
 	uploadDeadlines := middleware.Deadlines(10*time.Minute, 11*time.Minute, UploadHandler(svc))
 	protectedMux.Handle("/upload", uploadDeadlines)
 
-	// File serving: longer write deadline for slow downloads (15s read, 15 min write)
-	fileDeadlines := middleware.Deadlines(15*time.Second, 15*time.Minute, FileProxyHandler(svc))
+	// File serving (GET + DELETE): longer write deadline for slow downloads
+	fileDeadlines := middleware.Deadlines(15*time.Second, 15*time.Minute, FilesHandler(svc))
 	protectedMux.Handle("/files/", fileDeadlines)
 
 	// wrap all protected routes with JWT middleware and CORS
