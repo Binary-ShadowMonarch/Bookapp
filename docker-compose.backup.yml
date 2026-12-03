@@ -1,0 +1,32 @@
+version: "3.8"
+
+services:
+  backup:
+    image: restic/restic:0.17.2
+    container_name: bookapp-backup
+    environment:
+      - RESTIC_REPOSITORY=${RESTIC_REPOSITORY}
+      - RESTIC_PASSWORD=${RESTIC_PASSWORD}
+      - AWS_ACCESS_KEY_ID=${AWS_ACCESS_KEY_ID}
+      - AWS_SECRET_ACCESS_KEY=${AWS_SECRET_ACCESS_KEY}
+      - POSTGRES_DSN=${POSTGRES_DSN}
+      - SEAWEEDFS_FILER_URL=http://filer:8888
+      - SEAWEEDFS_BASE_PATH=/bookapp
+      - HEARTBEAT_URL=${HEARTBEAT_URL}
+    volumes:
+      - ./scripts/backup.sh:/backup.sh:ro
+      - ./scripts/restore-drill.sh:/restore-drill.sh:ro
+    entrypoint: ["bash", "/backup.sh"]
+    depends_on:
+      - db
+      - filer
+    network_mode: "service:db"  # share db's network for pg_dump
+    # Run daily at 03:00 via host cron/systemd, or use this as a oneshot:
+    # deploy:
+    #   restart_policy:
+    #     condition: none
+
+# Usage:
+#   docker compose -f docker-compose.yml -f docker-compose.backup.yml run --rm backup
+# Or schedule on host:
+#   0 3 * * * docker compose -f /path/docker-compose.yml -f /path/docker-compose.backup.yml run --rm backup
