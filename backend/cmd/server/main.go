@@ -30,10 +30,11 @@ func main() {
 
 	// 3) start server
 	srv := &http.Server{
-		Addr:         ":8080",
-		Handler:      router,
-		ReadTimeout:  5 * time.Second,
-		WriteTimeout: 10 * time.Second,
+		Addr:              ":8080",
+		Handler:           router,
+		ReadHeaderTimeout: 5 * time.Second,
+		IdleTimeout:       60 * time.Second,
+		// ReadTimeout and WriteTimeout are set per-route via Deadlines middleware
 	}
 
 	log.Println("Listening on :8080…")

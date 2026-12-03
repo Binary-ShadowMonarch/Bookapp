@@ -6,6 +6,7 @@ import (
 	"bookapp/internal/middleware"
 	"log"
 	"net/http"
+	"time"
 )
 
 // NewRouter creates the main HTTP router for this book app
@@ -36,25 +37,29 @@ func NewRouter(svc *auth.Service) http.Handler {
 	// I'll wrap them with JWT middleware to check if they have valid tokens
 	log.Println("DEBUG: Setting up protected routes (need login)")
 	protectedMux := http.NewServeMux()
-	protectedMux.Handle("/library", LibraryHandler(svc))
-	protectedMux.Handle("/library/", LibraryHandler(svc))
 
-	// upload route for adding new books to the library
-	protectedMux.Handle("/upload", UploadHandler(svc))
+	// Default deadlines for most protected routes: 15s read, 30s write
+	defaultDeadlines := middleware.Deadlines(15*time.Second, 30*time.Second, http.StripPrefix("/protected", protectedMux))
 
-	// this serves the actual book files (epub, pdf, etc.)
-	// users can only access files they own
-	protectedMux.Handle("/files/", FileProxyHandler(svc))
+	// Library and profile routes
+	protectedMux.Handle("/library", defaultDeadlines)
+	protectedMux.Handle("/library/", defaultDeadlines)
+	protectedMux.Handle("/profile", defaultDeadlines)
 
-	// user profile stuff - view/edit account info
-	protectedMux.Handle("/profile", ProfileHandler(svc))
+	// Upload route: longer deadlines for large files (10 min read, 11 min write)
+	uploadDeadlines := middleware.Deadlines(10*time.Minute, 11*time.Minute, UploadHandler(svc))
+	protectedMux.Handle("/upload", uploadDeadlines)
 
-	// wrap all protected routes with JWT middleware
+	// File serving: longer write deadline for slow downloads (15s read, 15 min write)
+	fileDeadlines := middleware.Deadlines(15*time.Second, 15*time.Minute, FileProxyHandler(svc))
+	protectedMux.Handle("/files/", fileDeadlines)
+
+	// wrap all protected routes with JWT middleware and CORS
 	// this checks if the user has a valid token before letting them access anything
 	api.Handle("/protected/",
 		middleware.CORS(
 			middleware.JWTMiddleware(svc,
-				http.StripPrefix("/protected", protectedMux),
+				protectedMux,
 			),
 		),
 	)
