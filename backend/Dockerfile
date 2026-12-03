@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1.7
 
 # ---- Builder Stage ----
-FROM --platform=$BUILDPLATFORM golang:1.24.5-bookworm AS builder
+FROM --platform=$BUILDPLATFORM golang:1.26.0-bookworm AS builder
 ARG TARGETOS
 ARG TARGETARCH
 WORKDIR /app
