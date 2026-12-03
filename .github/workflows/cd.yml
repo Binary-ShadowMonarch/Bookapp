@@ -249,7 +249,7 @@ jobs:
       - name: Upload deployment files
         run: |
           set -euo pipefail
-          tar czf - docker-compose.yml docker-compose.prod.yml nginx db-init scripts/remote-deploy.sh \
+          tar czf - docker-compose.yml docker-compose.prod.yml docker-compose.monitoring.yml nginx db-init monitoring scripts/remote-deploy.sh \
             | ssh prod "mkdir -p '$DEPLOY_PATH' && tar xzf - -C '$DEPLOY_PATH' && chmod 750 '$DEPLOY_PATH/scripts/remote-deploy.sh'"
 
       - name: Deploy

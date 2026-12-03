@@ -68,5 +68,7 @@ func NewRouter(svc *auth.Service) http.Handler {
 	// so all my routes will be like /api/login, /api/protected/library, etc.
 	log.Println("DEBUG: Router setup complete - all routes mounted under /api")
 	mux.Handle("/api/", http.StripPrefix("/api", api))
-	return mux
+
+	// Wrap the entire mux with metrics
+	return middleware.Metrics(mux)
 }
