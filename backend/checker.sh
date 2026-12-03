@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
+# NOTE: endpoints may be stale (missing /api prefix)
 set -euo pipefail
 
 HOST="http://localhost:8080"
-EMAIL="poudelsaurab04@gmail.com"   # your test user
-PASSWORD="Saurab!@#"
-COOKIEJAR="./cookies.txt"
+EMAIL="${TEST_EMAIL:?set TEST_EMAIL in your environment}"
+PASSWORD="${TEST_PASSWORD:?set TEST_PASSWORD in your environment}"
+COOKIEJAR="${COOKIEJAR:-$(mktemp)}"
 PROTECTED_PATH="/protected/library"
 ACCESS_TTL=25  # seconds
 
