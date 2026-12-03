@@ -7,10 +7,12 @@ import (
 	"bookapp/internal/store"
 
 	"context"
+	"crypto/rand"
+	"crypto/subtle"
 	"errors" // for ErrInvalidCredentials,ErrUnauthorized, errors.New
 	"fmt"
 	"log"
-	"math/rand"
+	"math/big"
 	"net/http"
 	"os"
 	"strconv"
@@ -48,7 +50,7 @@ type UserStore interface {
 	GetRefreshTokenState(tokenHash string) (userID int, usedAt *time.Time, err error)
 	// email verification management
 	SaveVerification(email, hashedPw, code string, expiresAt time.Time) error
-	GetVerification(email, code string) (hashedPw string, err error)
+	ConsumeVerificationAttempt(email string, max int) (hashedPw, code string, err error)
 	DeleteVerification(email string) error
 	DeleteAllRefreshTokensForUser(userID int) error
 }
@@ -113,6 +115,20 @@ func NewService(us UserStore) *Service {
 	}
 }
 
+// maxVerifyAttempts is how many guesses a single verification code allows
+// before the user has to request a fresh one.
+const maxVerifyAttempts = 5
+
+// newVerificationCode returns a 6-digit code from the operating system's
+// cryptographically secure random source. math/rand must not be used here.
+func newVerificationCode() (string, error) {
+	n, err := rand.Int(rand.Reader, big.NewInt(1_000_000))
+	if err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("%06d", n.Int64()), nil
+}
+
 // RequestVerification handles the first step of user registration
 // this saves(mail and code) and sends a verification email with a code to confirm the user's email address
 func (s *Service) RequestVerification(email, password string) error {
@@ -154,7 +170,11 @@ func (s *Service) RequestVerification(email, password string) error {
 	}
 
 	// generate a random 6-digit verification code
-	code := fmt.Sprintf("%06d", rand.Intn(1_000_000))
+	code, err := newVerificationCode()
+	if err != nil {
+		log.Printf("DEBUG: Failed to generate verification code for %s: %v", email, err)
+		return err
+	}
 	expires := time.Now().UTC().Add(5 * time.Minute) // code expires in 5 minutes
 
 	log.Printf("DEBUG: Generated verification code for %s, expires at %v", email, expires)
@@ -609,8 +629,12 @@ func (s *Service) Login(mail, password string) (accessToken, refreshToken string
 }
 
 func (s *Service) VerifyCode(email, code string) error {
-	hashed, err := s.store.GetVerification(email, code)
+	hashed, storedCode, err := s.store.ConsumeVerificationAttempt(email, maxVerifyAttempts)
 	if err != nil {
+		return err
+	}
+
+	if subtle.ConstantTimeCompare([]byte(storedCode), []byte(code)) != 1 {
 		return ErrUnauthorized
 	}
 
@@ -623,7 +647,10 @@ func (s *Service) VerifyCode(email, code string) error {
 
 	_ = s.store.DeleteVerification(email)
 
-	u, _ := s.store.FindByEmail(email)
+	u, err := s.store.FindByEmail(email)
+	if err != nil {
+		return err
+	}
 	// Use the helper here
 	return s.ensureUserScope(context.Background(), u.ID)
 }

@@ -15,6 +15,9 @@ var ErrUserExists = errors.New("user already exists")
 var ErrUserNotFound = errors.New("user not found")
 var ErrRefreshTokenInvalid = errors.New("refresh token is invalid or already used")
 var ErrRefreshTokenNotFound = errors.New("refresh token not found")
+var ErrVerificationTooSoon = errors.New("verification code requested too soon")
+var ErrVerificationNotFound = errors.New("verification not found")
+var ErrTooManyAttempts = errors.New("too many verification attempts")
 
 type PostgresStore struct {
 	db *sql.DB
@@ -157,33 +160,67 @@ func (p *PostgresStore) FindByID(id int) (*models.User, error) {
 	return u, nil
 }
 
-// SaveVerification stores a pending signup.
+// SaveVerification stores a pending signup. A second request for the same
+// email within 60 seconds is refused so the endpoint cannot be used to spam.
 func (p *PostgresStore) SaveVerification(email, hashedPw, code string, expires time.Time) error {
-	_, err := p.db.ExecContext(context.Background(), `
+	res, err := p.db.ExecContext(context.Background(), `
     INSERT INTO email_verifications (email, hashed_password, code, expires_at)
     VALUES ($1,$2,$3,$4)
     ON CONFLICT (email) DO UPDATE
       SET hashed_password = excluded.hashed_password,
           code = excluded.code,
           expires_at = excluded.expires_at,
-          created_at = now()
+          created_at = now(),
+          attempts = 0
+      WHERE email_verifications.created_at < now() - interval '60 seconds'
   `, email, hashedPw, code, expires)
-	return err
+	if err != nil {
+		return err
+	}
+	affected, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if affected == 0 {
+		return ErrVerificationTooSoon
+	}
+	return nil
 }
 
-// GetVerification fetches pending signup by email+code.
-func (p *PostgresStore) GetVerification(email, code string) (hashedPw string, err error) {
-	// log.Printf("DEBUG: GetVerification called with email='%s', code='%s'", email, code)
+// ConsumeVerificationAttempt atomically counts a guess against the pending
+// signup and returns its data. It allows at most max attempts per code.
+func (p *PostgresStore) ConsumeVerificationAttempt(email string, max int) (hashedPw, code string, err error) {
+	ctx := context.Background()
 
-	row := p.db.QueryRowContext(context.Background(), `
-    SELECT hashed_password FROM email_verifications
-    WHERE email=$1 AND code=$2 AND expires_at>now()
-  `, email, code)
-	if err := row.Scan(&hashedPw); err != nil {
-		return "", err
+	err = p.db.QueryRowContext(ctx, `
+    UPDATE email_verifications SET attempts = attempts + 1
+    WHERE email = $1 AND expires_at > now() AND attempts < $2
+    RETURNING hashed_password, code
+  `, email, max).Scan(&hashedPw, &code)
+	if err == nil {
+		return hashedPw, code, nil
 	}
-	// log.Printf("DEBUG: GetVerification succeeded, returning hashed password")
-	return hashedPw, nil
+	if err != sql.ErrNoRows {
+		return "", "", err
+	}
+
+	// no row was updated: either the code expired/does not exist, or the
+	// attempt cap was hit. Tell them apart so the handler can send a 429.
+	var attempts int
+	err = p.db.QueryRowContext(ctx, `
+    SELECT attempts FROM email_verifications
+    WHERE email = $1 AND expires_at > now()
+  `, email).Scan(&attempts)
+	if err == sql.ErrNoRows {
+		return "", "", ErrVerificationNotFound
+	}
+	if err != nil {
+		return "", "", err
+	}
+	if attempts >= max {
+		return "", "", ErrTooManyAttempts
+	}
+	return "", "", ErrVerificationNotFound
 }
 
 // DeleteVerification deletes after successful verify.
