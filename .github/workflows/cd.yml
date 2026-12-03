@@ -109,23 +109,23 @@ jobs:
     steps:
       - name: Checkout code
         if: needs.prepare.outputs.should_build == 'true'
-        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        uses: actions/checkout@v4
         with:
           ref: ${{ needs.prepare.outputs.source_ref }}
 
       - name: Setup QEMU
         if: needs.prepare.outputs.should_build == 'true'
-        uses: docker/setup-qemu-action@c7c53464625b32c7a7e944ae62b3e17d2b600130
+        uses: docker/setup-qemu-action@v3
         with:
           platforms: arm64,amd64
 
       - name: Setup Docker Buildx
         if: needs.prepare.outputs.should_build == 'true'
-        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f
+        uses: docker/setup-buildx-action@v3
 
       - name: Login to GHCR
         if: needs.prepare.outputs.should_build == 'true'
-        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9
+        uses: docker/login-action@v3
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
@@ -133,7 +133,7 @@ jobs:
 
       - name: Build and push frontend image
         if: needs.prepare.outputs.should_build == 'true'
-        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8
+        uses: docker/build-push-action@v5
         with:
           context: ./frontend
           file: ./frontend/Dockerfile
@@ -149,7 +149,7 @@ jobs:
 
       - name: Build and push backend image
         if: needs.prepare.outputs.should_build == 'true'
-        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8
+        uses: docker/build-push-action@v5
         with:
           context: ./backend
           file: ./backend/Dockerfile
@@ -211,7 +211,7 @@ jobs:
       DEPLOY_MODE: ${{ needs.prepare.outputs.mode }}
     steps:
       - name: Checkout code
-        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        uses: actions/checkout@v4
         with:
           ref: ${{ needs.prepare.outputs.source_ref }}
           persist-credentials: false
