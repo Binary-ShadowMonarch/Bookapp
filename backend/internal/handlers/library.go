@@ -57,33 +57,25 @@ func LibraryHandler(svc *auth.Service) http.HandlerFunc {
 func handleGetLibrary(svc *auth.Service, w http.ResponseWriter, r *http.Request) {
 	log.Println("DEBUG: Getting library for user")
 
-	// get the user from the JWT token (set by middleware)
-	email, err := svc.Authorize(r)
-	if err != nil {
-		log.Printf("DEBUG: Library access unauthorized: %v", err)
+	// Identity already validated by JWTMiddleware; read from context
+	id, ok := auth.IdentityFromContext(r.Context())
+	if !ok {
+		log.Printf("DEBUG: Library access unauthorized: no identity in context")
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return
 	}
 
-	// look up the user in my database
-	user, err := svc.GetUserByEmail(email)
-	if err != nil {
-		log.Printf("DEBUG: User lookup failed for %s: %v", email, err)
-		http.Error(w, "user lookup failed", http.StatusInternalServerError)
-		return
-	}
-
-	log.Printf("DEBUG: Getting files for user ID: %d", user.ID)
+	log.Printf("DEBUG: Getting files for user ID: %d", id.UserID)
 
 	// get all the file entries from storage
-	objects, err := svc.ListFiles(r.Context(), user.ID)
+	objects, err := svc.ListFiles(r.Context(), id.UserID)
 	if err != nil {
-		log.Printf("DEBUG: Failed to list files for user %d: %v", user.ID, err)
+		log.Printf("DEBUG: Failed to list files for user %d: %v", id.UserID, err)
 		http.Error(w, "could not list files: "+err.Error(), http.StatusInternalServerError)
 		return
 	}
 
-	log.Printf("DEBUG: Found %d files for user %d", len(objects), user.ID)
+	log.Printf("DEBUG: Found %d files for user %d", len(objects), id.UserID)
 
 	// Sort by key ascending for stable ordering (important for pagination)
 	// Note: storage.List caps at 10,000 entries; quota keeps users far below this.
@@ -130,7 +122,7 @@ func handleGetLibrary(svc *auth.Service, w http.ResponseWriter, r *http.Request)
 	files := make([]FileInfo, len(pageObjects))
 	for i, obj := range pageObjects {
 		filename := obj.Key
-		proxyURL := fmt.Sprintf("/api/protected/files/%s/%s", svc.UserBucketName(user.ID), filename)
+		proxyURL := fmt.Sprintf("/api/protected/files/%s/%s", svc.UserBucketName(id.UserID), filename)
 		files[i] = FileInfo{
 			ID:       filename, // stable ID = object key
 			Name:     filename,
@@ -185,25 +177,17 @@ func handleDeleteFile(svc *auth.Service, w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	// make sure the user is logged in
-	email, err := svc.Authorize(r)
-	if err != nil {
-		log.Printf("DEBUG: Delete unauthorized: %v", err)
+	// Identity already validated by JWTMiddleware; read from context
+	id, ok := auth.IdentityFromContext(r.Context())
+	if !ok {
+		log.Printf("DEBUG: Delete unauthorized: no identity in context")
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return
 	}
 
-	// get the user info
-	user, err := svc.GetUserByEmail(email)
-	if err != nil {
-		log.Printf("DEBUG: User lookup failed for delete: %v", err)
-		http.Error(w, "user lookup failed", http.StatusInternalServerError)
-		return
-	}
-
-	expectedBucket := svc.UserBucketName(user.ID)
+	expectedBucket := svc.UserBucketName(id.UserID)
 	if bucket != expectedBucket {
-		log.Printf("DEBUG: Access denied - user %d tried to delete bucket %s", user.ID, bucket)
+		log.Printf("DEBUG: Access denied - user %d tried to delete bucket %s", id.UserID, bucket)
 		http.Error(w, "access denied", http.StatusForbidden)
 		return
 	}
@@ -213,16 +197,16 @@ func handleDeleteFile(svc *auth.Service, w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	log.Printf("DEBUG: Attempting to delete file %s for user %d", objectName, user.ID)
+	log.Printf("DEBUG: Attempting to delete file %s for user %d", objectName, id.UserID)
 
 	// actually delete the file from my storage
-	if err := svc.DeleteFile(r.Context(), user.ID, objectName); err != nil {
-		log.Printf("DEBUG: Delete failed for user %d, file %s: %v", user.ID, objectName, err)
+	if err := svc.DeleteFile(r.Context(), id.UserID, objectName); err != nil {
+		log.Printf("DEBUG: Delete failed for user %d, file %s: %v", id.UserID, objectName, err)
 		http.Error(w, "could not delete file: "+err.Error(), http.StatusInternalServerError)
 		return
 	}
 
-	log.Printf("DEBUG: Successfully deleted file %s for user %d", objectName, user.ID)
+	log.Printf("DEBUG: Successfully deleted file %s for user %d", objectName, id.UserID)
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -239,25 +223,17 @@ func handleGetFile(svc *auth.Service, w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// make sure the user is logged in
-	email, err := svc.Authorize(r)
-	if err != nil {
-		log.Printf("DEBUG: Get file unauthorized: %v", err)
+	// Identity already validated by JWTMiddleware; read from context
+	id, ok := auth.IdentityFromContext(r.Context())
+	if !ok {
+		log.Printf("DEBUG: Get file unauthorized: no identity in context")
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return
 	}
 
-	// get the user info
-	user, err := svc.GetUserByEmail(email)
-	if err != nil {
-		log.Printf("DEBUG: User lookup failed for get file: %v", err)
-		http.Error(w, "user lookup failed", http.StatusInternalServerError)
-		return
-	}
-
-	expectedBucket := svc.UserBucketName(user.ID)
+	expectedBucket := svc.UserBucketName(id.UserID)
 	if bucket != expectedBucket {
-		log.Printf("DEBUG: Access denied - user %d tried to access bucket %s", user.ID, bucket)
+		log.Printf("DEBUG: Access denied - user %d tried to access bucket %s", id.UserID, bucket)
 		http.Error(w, "access denied", http.StatusForbidden)
 		return
 	}
@@ -267,12 +243,12 @@ func handleGetFile(svc *auth.Service, w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	log.Printf("DEBUG: Getting file info for %s, user %d", objectName, user.ID)
+	log.Printf("DEBUG: Getting file info for %s, user %d", objectName, id.UserID)
 
 	// get the file details from my storage
-	fileInfo, err := svc.GetFileInfo(r.Context(), user.ID, objectName)
+	fileInfo, err := svc.GetFileInfo(r.Context(), id.UserID, objectName)
 	if err != nil {
-		log.Printf("DEBUG: File not found: %s for user %d", objectName, user.ID)
+		log.Printf("DEBUG: File not found: %s for user %d", objectName, id.UserID)
 		http.Error(w, "file not found", http.StatusNotFound)
 		return
 	}
@@ -321,16 +297,16 @@ func ProfileHandler(svc *auth.Service) http.HandlerFunc {
 func handleGetProfile(svc *auth.Service, w http.ResponseWriter, r *http.Request) {
 	log.Println("DEBUG: Getting user profile")
 
-	// get the user from the JWT token
-	email, err := svc.Authorize(r)
-	if err != nil {
-		log.Printf("DEBUG: Profile access unauthorized: %v", err)
+	// Identity already validated by JWTMiddleware; read from context
+	id, ok := auth.IdentityFromContext(r.Context())
+	if !ok {
+		log.Printf("DEBUG: Profile access unauthorized: no identity in context")
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return
 	}
 
-	// look up the user in my database
-	user, err := svc.GetUserByEmail(email)
+	// look up the user in my database (still need provider for profile)
+	user, err := svc.GetUserByEmail(id.Email)
 	if err != nil {
 		log.Printf("DEBUG: User lookup failed for profile: %v", err)
 		http.Error(w, "user lookup failed", http.StatusInternalServerError)
@@ -372,19 +348,11 @@ func FileProxyHandler(svc *auth.Service) http.HandlerFunc {
 			return
 		}
 
-		// make sure the user is logged in
-		email, err := svc.Authorize(r)
-		if err != nil {
-			log.Printf("DEBUG: File proxy unauthorized: %v", err)
+		// Identity already validated by JWTMiddleware; read from context
+		id, ok := auth.IdentityFromContext(r.Context())
+		if !ok {
+			log.Printf("DEBUG: File proxy unauthorized: no identity in context")
 			http.Error(w, "unauthorized", http.StatusUnauthorized)
-			return
-		}
-
-		// get the user info
-		user, err := svc.GetUserByEmail(email)
-		if err != nil {
-			log.Printf("DEBUG: User lookup failed for file proxy: %v", err)
-			http.Error(w, "user lookup failed", http.StatusInternalServerError)
 			return
 		}
 
@@ -403,9 +371,9 @@ func FileProxyHandler(svc *auth.Service) http.HandlerFunc {
 
 		// make sure the user is trying to access their own files
 		// this is a security check to prevent accessing other people's books
-		expectedBucket := svc.UserBucketName(user.ID)
+		expectedBucket := svc.UserBucketName(id.UserID)
 		if bucket != expectedBucket {
-			log.Printf("DEBUG: Access denied - user %d tried to access bucket %s", user.ID, bucket)
+			log.Printf("DEBUG: Access denied - user %d tried to access bucket %s", id.UserID, bucket)
 			http.Error(w, "access denied", http.StatusForbidden)
 			return
 		}
@@ -415,13 +383,13 @@ func FileProxyHandler(svc *auth.Service) http.HandlerFunc {
 			return
 		}
 
-		log.Printf("DEBUG: Serving file %s for user %d", objectName, user.ID)
+		log.Printf("DEBUG: Serving file %s for user %d", objectName, id.UserID)
 
 		// get the file stream from my storage
-		obj, err := svc.GetFileStream(r.Context(), user.ID, objectName)
+		obj, err := svc.GetFileStream(r.Context(), id.UserID, objectName)
 		if err != nil {
 			if errors.Is(err, storage.ErrNotFound) {
-				log.Printf("DEBUG: File not found: %s for user %d", objectName, user.ID)
+				log.Printf("DEBUG: File not found: %s for user %d", objectName, id.UserID)
 				http.Error(w, "file not found", http.StatusNotFound)
 				return
 			}
@@ -448,7 +416,7 @@ func FileProxyHandler(svc *auth.Service) http.HandlerFunc {
 		w.Header().Set("Content-Security-Policy", "sandbox; default-src 'none'")
 
 		// stream the file content to the user
-		log.Printf("DEBUG: Streaming file %s to user %d", objectName, user.ID)
+		log.Printf("DEBUG: Streaming file %s to user %d", objectName, id.UserID)
 		io.Copy(w, obj.Body)
 	}
 }
