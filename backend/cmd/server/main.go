@@ -4,8 +4,10 @@ import (
 	"bookapp/internal/auth"
 	"bookapp/internal/handlers"
 	"bookapp/internal/middleware"
+	"bookapp/internal/migrate"
 	"bookapp/internal/store"
 	"context"
+	"database/sql"
 	"log/slog"
 	"net/http"
 	"os"
@@ -19,6 +21,24 @@ import (
 func main() {
 	_ = godotenv.Load(".env")
 	_ = godotenv.Load()
+
+	// Handle migration subcommands
+	if len(os.Args) > 1 {
+		switch os.Args[1] {
+		case "migrate":
+			runMigrations()
+			return
+		case "migrate-status":
+			showMigrationStatus()
+			return
+		case "migrate-list":
+			listMigrations()
+			return
+		case "-healthcheck":
+			healthcheck()
+			return
+		}
+	}
 
 	// Configure slog
 	logLevel := slog.LevelInfo
@@ -38,6 +58,12 @@ func main() {
 	pgStore, err := store.NewPostgresStore(dsn)
 	if err != nil {
 		slog.Error("failed to connect to database", "error", err)
+		os.Exit(1)
+	}
+
+	// Run migrations on startup
+	if err := runMigrationsOnStartup(dsn); err != nil {
+		slog.Error("failed to run migrations", "error", err)
 		os.Exit(1)
 	}
 
@@ -96,4 +122,105 @@ func main() {
 		os.Exit(1)
 	}
 	slog.Info("server stopped")
+}
+
+func runMigrationsOnStartup(dsn string) error {
+	db, err := sql.Open("postgres", dsn)
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+
+	return migrate.RunMigrations(db)
+}
+
+func runMigrations() {
+	dsn := os.Getenv("DATABASE_URL")
+	if dsn == "" {
+		slog.Error("DATABASE_URL not set")
+		os.Exit(1)
+	}
+
+	db, err := sql.Open("postgres", dsn)
+	if err != nil {
+		slog.Error("failed to connect to database", "error", err)
+		os.Exit(1)
+	}
+	defer db.Close()
+
+	if err := migrate.RunMigrations(db); err != nil {
+		slog.Error("migration failed", "error", err)
+		os.Exit(1)
+	}
+	slog.Info("migrations completed")
+}
+
+func showMigrationStatus() {
+	dsn := os.Getenv("DATABASE_URL")
+	if dsn == "" {
+		slog.Error("DATABASE_URL not set")
+		os.Exit(1)
+	}
+
+	db, err := sql.Open("postgres", dsn)
+	if err != nil {
+		slog.Error("failed to connect to database", "error", err)
+		os.Exit(1)
+	}
+	defer db.Close()
+
+	version, dirty, err := migrate.MigrationStatus(db)
+	if err != nil {
+		slog.Error("failed to get migration status", "error", err)
+		os.Exit(1)
+	}
+	slog.Info("migration status", "version", version, "dirty", dirty)
+}
+
+func listMigrations() {
+	dsn := os.Getenv("DATABASE_URL")
+	if dsn == "" {
+		slog.Error("DATABASE_URL not set")
+		os.Exit(1)
+	}
+
+	db, err := sql.Open("postgres", dsn)
+	if err != nil {
+		slog.Error("failed to connect to database", "error", err)
+		os.Exit(1)
+	}
+	defer db.Close()
+
+	migrations, err := migrate.ListMigrations(db)
+	if err != nil {
+		slog.Error("failed to list migrations", "error", err)
+		os.Exit(1)
+	}
+
+	for _, m := range migrations {
+		status := "pending"
+		if m.Applied {
+			status = "applied"
+		}
+		if m.Dirty {
+			status = "DIRTY"
+		}
+		slog.Info("migration", "version", m.Version, "name", m.Name, "status", status)
+	}
+}
+
+func healthcheck() {
+	dsn := os.Getenv("DATABASE_URL")
+	if dsn == "" {
+		os.Exit(1)
+	}
+	db, err := sql.Open("postgres", dsn)
+	if err != nil {
+		os.Exit(1)
+	}
+	defer db.Close()
+	if err := db.Ping(); err != nil {
+		os.Exit(1)
+	}
+	os.Exit(0)
 }
