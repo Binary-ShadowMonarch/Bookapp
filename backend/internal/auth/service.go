@@ -1,6 +1,7 @@
 package auth
 
 import (
+	"bookapp/internal/books"
 	"bookapp/internal/email"
 	"bookapp/internal/models"
 	"bookapp/internal/storage"
@@ -452,6 +453,19 @@ func (s *Service) UploadFile(ctx context.Context, userID int, file multipart.Fil
 		return "", ErrQuotaExceeded
 	}
 
+	// 2. Validate file extension and derive canonical content type.
+	contentType, err := books.ValidateExtension(header.Filename)
+	if err != nil {
+		log.Printf("DEBUG: Invalid file extension for %s: %v", header.Filename, err)
+		return "", err
+	}
+
+	// 3. Validate actual file content matches the extension.
+	if err := books.ValidateBookContent(file, header, contentType); err != nil {
+		log.Printf("DEBUG: Content validation failed for %s: %v", header.Filename, err)
+		return "", err
+	}
+
 	bucket := s.UserBucketName(userID)
 	scope := storage.UserScope(userID)
 	if err := s.storage.EnsureScope(ctx, scope); err != nil {
@@ -471,14 +485,14 @@ func (s *Service) UploadFile(ctx context.Context, userID int, file multipart.Fil
 		return "", err
 	}
 
-	// 2. Per-user mutex to serialise quota check-and-put.
+	// 4. Per-user mutex to serialise quota check-and-put.
 	// Single backend instance, so in-process mutex is sufficient.
 	mu, _ := s.uploadMu.LoadOrStore(userID, &sync.Mutex{})
 	userMu := mu.(*sync.Mutex)
 	userMu.Lock()
 	defer userMu.Unlock()
 
-	// 3. Check quota (file count and total bytes) before uploading.
+	// 5. Check quota (file count and total bytes) before uploading.
 	objects, err := s.storage.List(ctx, scope)
 	if err != nil {
 		log.Printf("DEBUG: Failed to list files for quota check: %v", err)
@@ -499,13 +513,14 @@ func (s *Service) UploadFile(ctx context.Context, userID int, file multipart.Fil
 
 	log.Printf("DEBUG: Uploading %s as %s to bucket %s", header.Filename, objectName, bucket)
 
+	// 6. Store with canonical content type (not client-supplied).
 	if err := s.storage.Put(
 		ctx,
 		scope,
 		objectName,
 		io.LimitReader(file, header.Size),
 		header.Size,
-		header.Header.Get("Content-Type"),
+		contentType,
 	); err != nil {
 		log.Printf("DEBUG: Failed to upload file to SeaweedFS: %v", err)
 		return "", fmt.Errorf("uploading to storage: %w", err)

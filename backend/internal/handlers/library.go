@@ -3,6 +3,7 @@ package handlers
 
 import (
 	"bookapp/internal/auth"
+	"bookapp/internal/books"
 	"bookapp/internal/storage"
 	"context"
 	"encoding/json"
@@ -384,19 +385,21 @@ func FileProxyHandler(svc *auth.Service) http.HandlerFunc {
 		}
 		defer obj.Body.Close()
 
-		contentType := obj.ContentType
-		if contentType == "" {
-			if strings.HasSuffix(strings.ToLower(objectName), ".epub") {
-				contentType = "application/epub+zip"
-			} else {
-				contentType = "application/octet-stream"
-			}
+		// Derive content type from the extension (not stored metadata) so old
+		// objects are also covered. ValidateExtension returns the canonical type.
+		contentType, err := books.ValidateExtension(objectName)
+		if err != nil {
+			// Should not happen for allowed extensions, but fall back safely
+			contentType = "application/octet-stream"
 		}
 		w.Header().Set("Content-Type", contentType)
 		if obj.Size > 0 {
 			w.Header().Set("Content-Length", strconv.FormatInt(obj.Size, 10))
 		}
 		w.Header().Set("Cache-Control", "private, max-age=3600")
+		// Security headers: prevent MIME sniffing and sandbox the content
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("Content-Security-Policy", "sandbox; default-src 'none'")
 
 		// stream the file content to the user
 		log.Printf("DEBUG: Streaming file %s to user %d", objectName, user.ID)
