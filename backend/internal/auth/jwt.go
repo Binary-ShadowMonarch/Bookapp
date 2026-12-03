@@ -27,10 +27,10 @@ const (
 )
 
 // Claims contains the data I store in my JWT tokens
-// right now I just store the email, but I might add more later
 type Claims struct {
-	Email string `json:"email"`
-	Type  string `json:"typ"`
+	Email  string `json:"email"`
+	Type   string `json:"typ"`
+	UserID int    `json:"uid"`
 	jwt.RegisteredClaims
 }
 
@@ -47,13 +47,14 @@ func getJwtSecret() []byte {
 // CreateToken creates a new JWT token for a user
 // I use this to create both access tokens and refresh tokens
 // the tokenType and ttl parameters determine what the token is good for and how long it lasts
-func CreateToken(email, tokenType string, ttl time.Duration) (string, error) {
+func CreateToken(email string, userID int, tokenType string, ttl time.Duration) (string, error) {
 	log.Printf("DEBUG: Creating %s JWT token for %s with TTL %v", tokenType, email, ttl)
 
 	// create the claims (data) that will be stored in the token
 	claims := &Claims{
-		Email: email,
-		Type:  tokenType,
+		Email:  email,
+		UserID: userID,
+		Type:   tokenType,
 		RegisteredClaims: jwt.RegisteredClaims{
 			ID:        uuid.NewString(), // unique ID for each token
 			Subject:   email,

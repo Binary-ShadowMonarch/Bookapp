@@ -87,7 +87,7 @@ func (f *fakeStore) DeleteAllRefreshTokensForUser(userID int) error {
 func seedRefreshToken(t *testing.T, f *fakeStore, userID int) string {
 	t.Helper()
 
-	raw, err := CreateToken(testEmail, TokenTypeRefresh, RefreshTTL)
+	raw, err := CreateToken(testEmail, userID, TokenTypeRefresh, RefreshTTL)
 	if err != nil {
 		t.Fatalf("CreateToken() error = %v", err)
 	}
@@ -208,7 +208,7 @@ func TestRefreshRejectsAccessToken(t *testing.T) {
 	f := newFakeStore()
 	svc := &Service{store: f}
 
-	access, err := CreateToken(testEmail, TokenTypeAccess, AccessTTL)
+	access, err := CreateToken(testEmail, 42, TokenTypeAccess, AccessTTL)
 	if err != nil {
 		t.Fatalf("CreateToken() error = %v", err)
 	}

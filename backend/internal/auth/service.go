@@ -72,6 +72,28 @@ var ErrUnauthorized = errors.New("unauthorized")
 var ErrEmailExistsLocal = errors.New("an account with this email already exists, please log in with your password")
 var ErrUserNotFound = errors.New("user not found")
 
+// Identity represents the authenticated user's identity from the JWT.
+// Populated by JWTMiddleware once per request; handlers read from context.
+type Identity struct {
+	UserID int
+	Email  string
+}
+
+// identityKey is the context key for storing/retrieving Identity.
+type identityKey struct{}
+
+// IdentityFromContext retrieves the Identity stored by JWTMiddleware.
+// Returns zero Identity and false if not present.
+func IdentityFromContext(ctx context.Context) (Identity, bool) {
+	id, ok := ctx.Value(identityKey{}).(Identity)
+	return id, ok
+}
+
+// WithIdentity stores Identity in the context.
+func WithIdentity(ctx context.Context, id Identity) context.Context {
+	return context.WithValue(ctx, identityKey{}, id)
+}
+
 // UserStore defines all the database operations I need
 // this is an interface so I can easily swap out different databases later
 type UserStore interface {
@@ -346,13 +368,14 @@ func (s *Service) Refresh(oldRefreshToken string) (newAccessToken, newRefreshTok
 	}
 
 	// create the replacement pair before touching the database
-	newAccessToken, err = CreateToken(claims.Email, TokenTypeAccess, AccessTTL)
+	// use UserID from the parsed claims (avoids DB lookup)
+	newAccessToken, err = CreateToken(claims.Email, claims.UserID, TokenTypeAccess, AccessTTL)
 	if err != nil {
 		log.Printf("DEBUG: Failed to create new access token: %v", err)
 		return "", "", err
 	}
 
-	newRefreshToken, err = CreateToken(claims.Email, TokenTypeRefresh, RefreshTTL)
+	newRefreshToken, err = CreateToken(claims.Email, claims.UserID, TokenTypeRefresh, RefreshTTL)
 	if err != nil {
 		log.Printf("DEBUG: Failed to create new refresh token: %v", err)
 		return "", "", err
@@ -360,17 +383,25 @@ func (s *Service) Refresh(oldRefreshToken string) (newAccessToken, newRefreshTok
 
 	// atomically mark the old token used and store the new one.
 	// only the hash of each token is ever written to the database.
-	if _, err := s.store.RotateRefreshToken(
+	// also verify that the UserID from claims matches the one from rotation
+	uid, err := s.store.RotateRefreshToken(
 		hashToken(oldRefreshToken),
 		hashToken(newRefreshToken),
 		time.Now().UTC().Add(RefreshTTL),
-	); err != nil {
+	)
+	if err != nil {
 		if errors.Is(err, store.ErrRefreshTokenInvalid) {
 			s.checkRefreshTokenReuse(hashToken(oldRefreshToken))
 			return "", "", ErrUnauthorized
 		}
 		log.Printf("DEBUG: Failed to rotate refresh token: %v", err)
 		return "", "", err
+	}
+
+	// Verify UserID matches (defense in depth: token shouldn't be usable for another user)
+	if uid != claims.UserID {
+		log.Printf("DEBUG: UserID mismatch on refresh: token uid=%d, db uid=%d", claims.UserID, uid)
+		return "", "", ErrUnauthorized
 	}
 
 	return newAccessToken, newRefreshToken, nil
@@ -400,15 +431,13 @@ func (s *Service) Logout(mail string) error {
 }
 
 // Authorize parses and verifies the Bearer token or access_token cookie.
-// Authorize extracts and validates the JWT token from a request
-// this is used by middleware to check if a user is logged in
-// it looks for the token in either the Authorization header or a cookie(for sveltekit integration)
-func (s *Service) Authorize(r *http.Request) (string, error) {
+// Returns the Identity (UserID + Email) from the JWT claims.
+// This is used by middleware to check if a user is logged in.
+func (s *Service) Authorize(r *http.Request) (Identity, error) {
 	log.Printf("DEBUG: Authorizing request: %s %s", r.Method, r.URL.Path)
 	var token string
 
 	// first, try to get the token from the Authorization header
-	// found this is the standard way APIs handle authentication
 	authHeader := r.Header.Get("Authorization")
 	parts := strings.SplitN(authHeader, " ", 2)
 	if len(parts) == 2 && parts[0] == "Bearer" {
@@ -416,11 +445,10 @@ func (s *Service) Authorize(r *http.Request) (string, error) {
 		log.Printf("DEBUG: Found token in Authorization header")
 	} else {
 		// if no Authorization header, try to get the token from a cookie
-		// this is useful for web applications(browser cookie)
 		cookie, err := r.Cookie("access_token")
 		if err != nil {
 			log.Printf("DEBUG: No token found in header or cookie")
-			return "", ErrUnauthorized
+			return Identity{}, ErrUnauthorized
 		}
 		token = cookie.Value
 		log.Printf("DEBUG: Found token in cookie")
@@ -430,11 +458,11 @@ func (s *Service) Authorize(r *http.Request) (string, error) {
 	claims, err := ParseToken(token, TokenTypeAccess)
 	if err != nil {
 		log.Printf("DEBUG: Token parsing failed: %v", err)
-		return "", ErrUnauthorized
+		return Identity{}, ErrUnauthorized
 	}
 
 	log.Printf("DEBUG: Authorization successful for %s", claims.Email)
-	return claims.Email, nil
+	return Identity{UserID: claims.UserID, Email: claims.Email}, nil
 }
 
 func (s *Service) sendVerificationEmail(to, code string) error {
@@ -702,12 +730,12 @@ func (s *Service) ensureUserScope(ctx context.Context, userID int) error {
 
 // Helper function to issue and save tokens to avoid code duplication
 func (s *Service) issueAndSaveTokens(u *models.User) (accessToken, refreshToken string, err error) {
-	accessToken, err = CreateToken(u.Email, TokenTypeAccess, AccessTTL)
+	accessToken, err = CreateToken(u.Email, u.ID, TokenTypeAccess, AccessTTL)
 	if err != nil {
 		return "", "", err
 	}
 
-	refreshToken, err = CreateToken(u.Email, TokenTypeRefresh, RefreshTTL)
+	refreshToken, err = CreateToken(u.Email, u.ID, TokenTypeRefresh, RefreshTTL)
 	if err != nil {
 		return "", "", err
 	}
