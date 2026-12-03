@@ -5,7 +5,6 @@ import (
 	"bookapp/internal/auth"
 	"bookapp/internal/books"
 	"bookapp/internal/storage"
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -73,7 +72,7 @@ func handleGetLibrary(svc *auth.Service, w http.ResponseWriter, r *http.Request)
 	log.Printf("DEBUG: Getting files for user ID: %d", user.ID)
 
 	// get all the file entries from storage
-	objects, err := svc.ListFiles(context.Background(), user.ID)
+	objects, err := svc.ListFiles(r.Context(), user.ID)
 	if err != nil {
 		log.Printf("DEBUG: Failed to list files for user %d: %v", user.ID, err)
 		http.Error(w, "could not list files: "+err.Error(), http.StatusInternalServerError)
@@ -170,7 +169,7 @@ func handleDeleteFile(svc *auth.Service, w http.ResponseWriter, r *http.Request)
 	log.Printf("DEBUG: Attempting to delete file %s for user %d", objectName, user.ID)
 
 	// actually delete the file from my storage
-	if err := svc.DeleteFile(context.Background(), user.ID, objectName); err != nil {
+	if err := svc.DeleteFile(r.Context(), user.ID, objectName); err != nil {
 		log.Printf("DEBUG: Delete failed for user %d, file %s: %v", user.ID, objectName, err)
 		http.Error(w, "could not delete file: "+err.Error(), http.StatusInternalServerError)
 		return
@@ -224,7 +223,7 @@ func handleGetFile(svc *auth.Service, w http.ResponseWriter, r *http.Request) {
 	log.Printf("DEBUG: Getting file info for %s, user %d", objectName, user.ID)
 
 	// get the file details from my storage
-	fileInfo, err := svc.GetFileInfo(context.Background(), user.ID, objectName)
+	fileInfo, err := svc.GetFileInfo(r.Context(), user.ID, objectName)
 	if err != nil {
 		log.Printf("DEBUG: File not found: %s for user %d", objectName, user.ID)
 		http.Error(w, "file not found", http.StatusNotFound)
