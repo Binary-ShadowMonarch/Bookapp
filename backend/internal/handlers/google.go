@@ -27,7 +27,6 @@ func GoogleLoginHandler(svc *auth.Service) http.HandlerFunc {
 		rand.Read(b)
 		state := base64.URLEncoding.EncodeToString(b)
 
-		log.Printf("DEBUG: Generated OAuth state: %s", state)
 		secure := secureCookie(r)
 
 		// store the state in a cookie so I can verify it later
@@ -68,7 +67,7 @@ func GoogleCallbackHandler(svc *auth.Service) http.HandlerFunc {
 		// compare the state from the cookie with the state from the URL
 		// they should match if this is a legitimate callback
 		if r.URL.Query().Get("state") != stateCookie.Value {
-			log.Printf("DEBUG: Invalid OAuth state - cookie: %s, URL: %s", stateCookie.Value, r.URL.Query().Get("state"))
+			log.Printf("DEBUG: OAuth state validation failed")
 			http.Error(w, "invalid oauth state", http.StatusBadRequest)
 			return
 		}
