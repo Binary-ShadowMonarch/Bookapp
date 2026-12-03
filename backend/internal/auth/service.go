@@ -250,7 +250,6 @@ func (s *Service) RequestVerification(email, password string) error {
 // this is called token rotation and it's more secure than just extending tokens
 func (s *Service) Refresh(oldRefreshToken string) (newAccessToken, newRefreshToken string, err error) {
 	log.Printf("DEBUG: Token refresh initiated")
-	log.Printf("DEBUG: Old refresh token: %s", oldRefreshToken)
 
 	// first, verify the JWT signature and check if it's expired
 	if _, err := ParseToken(oldRefreshToken); err != nil {
@@ -306,9 +305,6 @@ func (s *Service) Refresh(oldRefreshToken string) (newAccessToken, newRefreshTok
 		log.Printf("DEBUG: Failed to delete old refresh token: %v", err)
 		return "", "", err
 	}
-
-	log.Printf("DEBUG:refresh token deleted  : %s", err)
-	log.Printf("DEBUG: new accesstoken: %s \n new refreshtoken: %s", newAccessToken, newRefreshToken)
 
 	return newAccessToken, newRefreshToken, nil
 }
