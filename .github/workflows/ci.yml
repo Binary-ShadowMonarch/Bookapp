@@ -73,6 +73,9 @@ jobs:
       - name: Vet
         run: go vet ./...
 
+      - name: Test
+        run: go test -race ./...
+
   docker-build-smoke:
     name: Docker Build Smoke
     runs-on: ubuntu-latest

@@ -252,7 +252,7 @@ func (s *Service) Refresh(oldRefreshToken string) (newAccessToken, newRefreshTok
 	log.Printf("DEBUG: Token refresh initiated")
 
 	// first, verify the JWT signature and check if it's expired
-	if _, err := ParseToken(oldRefreshToken); err != nil {
+	if _, err := ParseToken(oldRefreshToken, TokenTypeRefresh); err != nil {
 		log.Printf("DEBUG: Failed to parse refresh token: %v", err)
 		return "", "", ErrUnauthorized
 	}
@@ -276,7 +276,7 @@ func (s *Service) Refresh(oldRefreshToken string) (newAccessToken, newRefreshTok
 	}
 
 	// create a new access token (short-lived)
-	newAccessToken, err = CreateToken(u.Email, AccessTTL)
+	newAccessToken, err = CreateToken(u.Email, TokenTypeAccess, AccessTTL)
 	if err != nil {
 		log.Printf("DEBUG: Failed to create new access token: %v", err)
 		return "", "", err
@@ -284,7 +284,7 @@ func (s *Service) Refresh(oldRefreshToken string) (newAccessToken, newRefreshTok
 	log.Printf("DEBUG: New access token created successfully")
 
 	// create a new refresh token (long-lived)
-	newRefreshToken, err = CreateToken(u.Email, RefreshTTL)
+	newRefreshToken, err = CreateToken(u.Email, TokenTypeRefresh, RefreshTTL)
 	if err != nil {
 		log.Printf("DEBUG: Failed to create new refresh token: %v", err)
 		return "", "", err
@@ -342,7 +342,7 @@ func (s *Service) Authorize(r *http.Request) (string, error) {
 	}
 
 	// parse and validate the token
-	claims, err := ParseToken(token)
+	claims, err := ParseToken(token, TokenTypeAccess)
 	if err != nil {
 		log.Printf("DEBUG: Token parsing failed: %v", err)
 		return "", ErrUnauthorized
@@ -555,12 +555,12 @@ func (s *Service) ensureUserScope(ctx context.Context, userID int) error {
 
 // Helper function to issue and save tokens to avoid code duplication
 func (s *Service) issueAndSaveTokens(u *models.User) (accessToken, refreshToken string, err error) {
-	accessToken, err = CreateToken(u.Email, AccessTTL)
+	accessToken, err = CreateToken(u.Email, TokenTypeAccess, AccessTTL)
 	if err != nil {
 		return "", "", err
 	}
 
-	refreshToken, err = CreateToken(u.Email, RefreshTTL)
+	refreshToken, err = CreateToken(u.Email, TokenTypeRefresh, RefreshTTL)
 	if err != nil {
 		return "", "", err
 	}
