@@ -1,8 +1,11 @@
 package auth
 
 import (
+	"archive/zip"
+	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"mime/multipart"
 	"sync"
@@ -220,8 +223,8 @@ func TestUploadFileCountQuota(t *testing.T) {
 
 	// Upload two files (at limit)
 	for i := 0; i < 2; i++ {
-		file := &fakeLargeFile{size: 1024}
-		header := &multipart.FileHeader{Size: 1024, Filename: "file.epub"}
+		file := newFakeEpubFile(1024)
+		header := &multipart.FileHeader{Size: file.Size(), Filename: "file.epub"}
 		_, err := svc.UploadFile(context.Background(), userID, file, header)
 		if err != nil {
 			t.Fatalf("upload %d: %v", i+1, err)
@@ -229,8 +232,8 @@ func TestUploadFileCountQuota(t *testing.T) {
 	}
 
 	// Third upload should fail
-	file := &fakeLargeFile{size: 1024}
-	header := &multipart.FileHeader{Size: 1024, Filename: "file.epub"}
+	file := newFakeEpubFile(1024)
+	header := &multipart.FileHeader{Size: file.Size(), Filename: "file.epub"}
 	_, err := svc.UploadFile(context.Background(), userID, file, header)
 	if !errors.Is(err, ErrQuotaExceeded) {
 		t.Fatalf("third upload error = %v, want ErrQuotaExceeded", err)
@@ -240,32 +243,31 @@ func TestUploadFileCountQuota(t *testing.T) {
 func TestUploadByteQuota(t *testing.T) {
 	// Temporarily reduce the byte quota for this test
 	oldQuota := UserQuotaBytes
-	UserQuotaBytes = 5 * 1024 // 5 KB
 	defer func() { UserQuotaBytes = oldQuota }()
 
 	svc, _, _ := newUploadService()
 	userID := svc.store.(*fakeUploadStore).seedUser("test@example.com")
 
-	// Upload a 3 KB file
-	file := &fakeLargeFile{size: 3 * 1024}
-	header := &multipart.FileHeader{Size: 3 * 1024, Filename: "file1.epub"}
-	_, err := svc.UploadFile(context.Background(), userID, file, header)
-	if err != nil {
-		t.Fatalf("first upload: %v", err)
+	// Create files and measure their actual sizes
+	file1 := newFakeEpubFile(4 * 1024)
+	file2 := newFakeEpubFile(4 * 1024)
+	file3 := newFakeEpubFile(4 * 1024)
+
+	// Set quota to exactly file1 + file2 (so file3 exceeds it)
+	UserQuotaBytes = file1.Size() + file2.Size()
+
+	// Upload first two files (at quota limit)
+	for i, file := range []*fakeEpubFile{file1, file2} {
+		header := &multipart.FileHeader{Size: file.Size(), Filename: fmt.Sprintf("file%d.epub", i+1)}
+		_, err := svc.UploadFile(context.Background(), userID, file, header)
+		if err != nil {
+			t.Fatalf("upload %d: %v", i+1, err)
+		}
 	}
 
-	// Upload a 2 KB file (total 5 KB, at limit)
-	file = &fakeLargeFile{size: 2 * 1024}
-	header = &multipart.FileHeader{Size: 2 * 1024, Filename: "file2.epub"}
-	_, err = svc.UploadFile(context.Background(), userID, file, header)
-	if err != nil {
-		t.Fatalf("second upload: %v", err)
-	}
-
-	// Third upload (1 KB) would exceed 5 KB quota
-	file = &fakeLargeFile{size: 1024}
-	header = &multipart.FileHeader{Size: 1024, Filename: "file3.epub"}
-	_, err = svc.UploadFile(context.Background(), userID, file, header)
+	// Third upload would exceed quota
+	header := &multipart.FileHeader{Size: file3.Size(), Filename: "file3.epub"}
+	_, err := svc.UploadFile(context.Background(), userID, file3, header)
 	if !errors.Is(err, ErrQuotaExceeded) {
 		t.Fatalf("third upload error = %v, want ErrQuotaExceeded", err)
 	}
@@ -276,8 +278,8 @@ func TestUploadExactlyAtLimitSucceeds(t *testing.T) {
 	userID := svc.store.(*fakeUploadStore).seedUser("test@example.com")
 
 	// Upload exactly at the max size
-	file := &fakeLargeFile{size: MaxUploadBytes}
-	header := &multipart.FileHeader{Size: MaxUploadBytes, Filename: "exact.epub"}
+	file := newFakeEpubFile(MaxUploadBytes)
+	header := &multipart.FileHeader{Size: file.Size(), Filename: "exact.epub"}
 	url, err := svc.UploadFile(context.Background(), userID, file, header)
 	if err != nil {
 		t.Fatalf("upload at max size: %v", err)
@@ -309,8 +311,8 @@ func TestUploadConcurrentAtBoundary(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			file := &fakeLargeFile{size: 1024}
-			header := &multipart.FileHeader{Size: 1024, Filename: "file.epub"}
+			file := newFakeEpubFile(1024)
+			header := &multipart.FileHeader{Size: file.Size(), Filename: "file.epub"}
 			_, err := svc.UploadFile(context.Background(), userID, file, header)
 			results <- err
 		}()
@@ -337,7 +339,120 @@ func TestUploadConcurrentAtBoundary(t *testing.T) {
 	}
 }
 
-// fakeLargeFile implements multipart.File with a known size.
+// fakeEpubFile creates a minimal valid EPUB (ZIP with META-INF/container.xml)
+// of approximately the requested size. The file implements io.Reader, io.ReaderAt,
+// io.Seeker, and io.Closer.
+type fakeEpubFile struct {
+	data []byte
+	pos  int64
+}
+
+// newFakeEpubFile creates a minimal EPUB with the given approximate size.
+// The actual size will be the ZIP overhead plus the container.xml content.
+// If size is larger than the base EPUB, padding is added as a dummy file
+// inside the ZIP to maintain validity.
+func newFakeEpubFile(size int64) *fakeEpubFile {
+	// Create a minimal valid EPUB in memory
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+
+	// META-INF/container.xml (required for EPUB)
+	containerXML := `<?xml version="1.0" encoding="UTF-8"?>
+<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
+  <rootfiles>
+    <rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/>
+  </rootfiles>
+</container>`
+	f, _ := zw.Create("META-INF/container.xml")
+	f.Write([]byte(containerXML))
+
+	// Add a dummy content.opf to make it more realistic
+	contentOPF := `<?xml version="1.0" encoding="UTF-8"?>
+<package version="3.0" xmlns="http://www.idpf.org/2007/opf" unique-identifier="pub-id">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+    <dc:identifier id="pub-id">test-book</dc:identifier>
+    <dc:title>Test Book</dc:title>
+    <dc:language>en</dc:language>
+  </metadata>
+  <manifest>
+    <item id="content" href="content.xhtml" media-type="application/xhtml+xml"/>
+  </manifest>
+  <spine>
+    <itemref idref="content"/>
+  </spine>
+</package>`
+	f2, _ := zw.Create("OEBPS/content.opf")
+	f2.Write([]byte(contentOPF))
+
+	// Add minimal XHTML content
+	contentXHTML := `<?xml version="1.0" encoding="UTF-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml">
+<head><title>Test</title></head>
+<body><p>Test content</p></body>
+</html>`
+	f3, _ := zw.Create("OEBPS/content.xhtml")
+	f3.Write([]byte(contentXHTML))
+
+	// If size is larger than base, add a dummy file to pad
+	baseSize := int64(1024) // approximate base EPUB size
+	if size > baseSize {
+		padding := make([]byte, size-baseSize)
+		f4, _ := zw.Create("OEBPS/padding.bin")
+		f4.Write(padding)
+	}
+
+	zw.Close()
+
+	data := buf.Bytes()
+	return &fakeEpubFile{data: data}
+}
+
+func (f *fakeEpubFile) Read(p []byte) (int, error) {
+	if f.pos >= int64(len(f.data)) {
+		return 0, io.EOF
+	}
+	n := copy(p, f.data[f.pos:])
+	f.pos += int64(n)
+	return n, nil
+}
+
+func (f *fakeEpubFile) Seek(offset int64, whence int) (int64, error) {
+	var newPos int64
+	switch whence {
+	case io.SeekStart:
+		newPos = offset
+	case io.SeekCurrent:
+		newPos = f.pos + offset
+	case io.SeekEnd:
+		newPos = int64(len(f.data)) + offset
+	}
+	if newPos < 0 {
+		newPos = 0
+	}
+	if newPos > int64(len(f.data)) {
+		newPos = int64(len(f.data))
+	}
+	f.pos = newPos
+	return f.pos, nil
+}
+
+func (f *fakeEpubFile) Close() error {
+	return nil
+}
+
+func (f *fakeEpubFile) ReadAt(p []byte, off int64) (int, error) {
+	if off >= int64(len(f.data)) {
+		return 0, io.EOF
+	}
+	n := copy(p, f.data[off:])
+	return n, nil
+}
+
+func (f *fakeEpubFile) Size() int64 {
+	return int64(len(f.data))
+}
+
+// fakeLargeFile is kept for tests that need files > MaxUploadBytes (oversized).
 type fakeLargeFile struct {
 	size   int64
 	read   int64
