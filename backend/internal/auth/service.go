@@ -19,6 +19,7 @@ import (
 	"strings" // for strings.SplitN
 	"time"
 
+	"golang.org/x/crypto/bcrypt"
 	"golang.org/x/oauth2"
 	"golang.org/x/oauth2/google"
 	"google.golang.org/api/idtoken"
@@ -134,10 +135,15 @@ func newVerificationCode() (string, error) {
 func (s *Service) RequestVerification(email, password string) error {
 	log.Printf("DEBUG: Requesting verification for email: %s", email)
 
-	// validate the input - email can't be empty, password must be at least 8 characters
+	// validate the input - email can't be empty, password must be 8-72 bytes
+	// 72 bytes is the bcrypt limit; longer passwords are truncated by bcrypt
 	if email == "" || len(password) < 8 {
 		log.Printf("DEBUG: Invalid credentials for verification - email: %s, password length: %d", email, len(password))
 		return errors.New("invalid credentials")
+	}
+	if len([]byte(password)) > 72 {
+		log.Printf("DEBUG: Password too long for %s: %d bytes", email, len([]byte(password)))
+		return errors.New("password must be at most 72 bytes")
 	}
 
 	// check if a user with this email already exists
@@ -519,6 +525,21 @@ func (s *Service) LoginOrRegisterWithGoogle(ctx context.Context, code string) (a
 		return "", "", errors.New("email not found in claims")
 	}
 
+	// Require email_verified from Google (accepts bool true or string "true")
+	emailVerified := false
+	if v, ok := payload.Claims["email_verified"]; ok {
+		switch val := v.(type) {
+		case bool:
+			emailVerified = val
+		case string:
+			emailVerified = val == "true"
+		}
+	}
+	if !emailVerified {
+		log.Printf("DEBUG: Google login rejected - email not verified for %s", email)
+		return "", "", errors.New("email not verified by Google")
+	}
+
 	// 2. Find or Create User in our Database
 	user, err := s.store.FindByEmail(email)
 
@@ -600,11 +621,15 @@ func (s *Service) Login(mail, password string) (accessToken, refreshToken string
 	// first, try to find the user by email
 	u, err := s.store.FindByEmail(mail)
 
-	// check if the user exists - if not, login fails
+	// check if the user exists - if not, run dummy bcrypt to keep timing
+	// constant, then return the same error as wrong password
 	if err != nil {
 		if err == store.ErrUserNotFound {
+			// Run CheckPassword against a dummy hash so the timing is the same
+			// as a real password check (mitigates user enumeration via timing).
+			_ = CheckPassword(dummyBcryptHash(), password)
 			log.Printf("DEBUG: Login failed - user not found: %s", mail)
-			return "", "", ErrUserNotFound
+			return "", "", ErrInvalidCredentials
 		}
 		log.Printf("DEBUG: Login failed - database error: %v", err)
 		return "", "", ErrInvalidCredentials
@@ -621,6 +646,22 @@ func (s *Service) Login(mail, password string) (accessToken, refreshToken string
 	if !CheckPassword(u.HashedPassword, password) {
 		log.Printf("DEBUG: Login failed - invalid password for %s", mail)
 		return "", "", ErrInvalidCredentials
+	}
+
+	// rehash on login if the stored hash uses a lower cost than current
+	cost, err := bcrypt.Cost([]byte(u.HashedPassword))
+	if err == nil && cost < BcryptCost {
+		newHash, err := HashPassword(password)
+		if err != nil {
+			log.Printf("DEBUG: Failed to rehash password for %s: %v", mail, err)
+		} else {
+			u.HashedPassword = newHash
+			if err := s.store.Update(u); err != nil {
+				log.Printf("DEBUG: Failed to update rehashed password for %s: %v", mail, err)
+			} else {
+				log.Printf("DEBUG: Rehashed password for %s to cost %d", mail, BcryptCost)
+			}
+		}
 	}
 
 	log.Printf("DEBUG: Login successful for %s, issuing tokens", mail)
