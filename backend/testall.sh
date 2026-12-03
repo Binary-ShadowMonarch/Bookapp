@@ -1,15 +1,16 @@
 #!/usr/bin/env bash
+# NOTE: endpoints may be stale (missing /api prefix)
 set -euo pipefail
 
 # ─── CONFIG ────────────────────────────────────────────────────────────────────
 API_HOST="localhost:8080"
 
 # test user credentials
-EMAIL="integration@example.com"
-PASSWORD="secret123"
+EMAIL="${TEST_EMAIL:?set TEST_EMAIL in your environment}"
+PASSWORD="${TEST_PASSWORD:?set TEST_PASSWORD in your environment}"
 
 # Postgres connection (psql CLI must be installed)
-export PGPASSWORD='pOnw14WvDHWhV90F7KAq4KUj'
+: "${PGPASSWORD:?set PGPASSWORD in your environment}"
 DB_HOST="localhost"
 DB_PORT="5432"
 DB_USER="admin"

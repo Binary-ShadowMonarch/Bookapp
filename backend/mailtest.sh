@@ -1,8 +1,9 @@
 #!/bin/bash
+# NOTE: endpoints may be stale (missing /api prefix)
 
 # Replace with your actual email and server URL
-EMAIL="saurabzz3166@gmail.com"
-PASSWORD="password123"
+EMAIL="${TEST_EMAIL:?set TEST_EMAIL in your environment}"
+PASSWORD="${TEST_PASSWORD:?set TEST_PASSWORD in your environment}"
 SERVER="http://localhost:8080"
 
 echo "=== Testing Email Verification ==="

@@ -1,16 +1,19 @@
 #!/usr/bin/env bash
+# NOTE: endpoints may be stale (missing /api prefix)
 set -euo pipefail
 
 API="http://localhost:8080"
+EMAIL="${TEST_EMAIL:?set TEST_EMAIL in your environment}"
+PASSWORD="${TEST_PASSWORD:?set TEST_PASSWORD in your environment}"
 
 echo "1) Register"
 curl -s -X POST \
-  -d "mail=alice@example.com&password=secret123" \
+  -d "mail=$EMAIL&password=$PASSWORD" \
   "$API/register" && echo -e "\n"
 
 echo "2) Login"
 TOKEN=$(curl -s -X POST \
-  -d "mail=alice@example.com&password=secret123" \
+  -d "mail=$EMAIL&password=$PASSWORD" \
   "$API/login" | jq -r .token)
 echo "  → token: $TOKEN"
 
