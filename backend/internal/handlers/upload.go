@@ -2,18 +2,11 @@ package handlers
 
 import (
 	"bookapp/internal/auth"
-	"context"
 	"encoding/json"
+	"errors"
 	"log"
 	"net/http"
 )
-
-// UploadResponse is what I send back after someone uploads a book
-// right now it just has the URL, but I might add more info later
-type UploadResponse struct {
-	URL string `json:"url"`
-	// you can add Size, Name, etc.
-}
 
 // UploadHandler handles book uploads
 // this is how users add new books to their library
@@ -39,9 +32,20 @@ func UploadHandler(svc *auth.Service) http.HandlerFunc {
 
 		log.Printf("DEBUG: User %d attempting to upload file", u.ID)
 
-		// parse the multipart form to get the uploaded file
-		// 20MB max file size limit
-		if err := r.ParseMultipartForm(20 << 20); err != nil {
+		// Limit the request body to max upload size + 1MB for multipart overhead.
+		// This prevents a client from sending a huge body that fills disk/memory.
+		maxBody := auth.MaxUploadBytes + (1 << 20) // +1 MB
+		r.Body = http.MaxBytesReader(w, r.Body, maxBody)
+
+		// Parse multipart form with 8 MB in-memory threshold (down from 20 MB).
+		// Anything larger spills to temp files but is still capped by MaxBytesReader.
+		if err := r.ParseMultipartForm(8 << 20); err != nil {
+			var maxBytesErr *http.MaxBytesError
+			if errors.As(err, &maxBytesErr) {
+				log.Printf("DEBUG: Upload body too large: %v", err)
+				http.Error(w, "file too large", http.StatusRequestEntityTooLarge)
+				return
+			}
 			log.Printf("DEBUG: Failed to parse upload form: %v", err)
 			http.Error(w, "could not parse form", http.StatusBadRequest)
 			return
@@ -56,13 +60,24 @@ func UploadHandler(svc *auth.Service) http.HandlerFunc {
 		}
 		defer file.Close()
 
+		// Double-check the declared Content-Length (multipart header) against the limit.
+		if header.Size > auth.MaxUploadBytes {
+			log.Printf("DEBUG: File too large: %d bytes (max %d) for user %d", header.Size, auth.MaxUploadBytes, u.ID)
+			http.Error(w, "file too large", http.StatusRequestEntityTooLarge)
+			return
+		}
+
 		log.Printf("DEBUG: Uploading file %s (%d bytes) for user %d", header.Filename, header.Size, u.ID)
 
 		// upload the file to my storage
 		// this saves the book file in the user's personal folder
-		url, err := svc.UploadFile(context.Background(), u.ID, file, header)
+		url, err := svc.UploadFile(r.Context(), u.ID, file, header)
 		if err != nil {
 			log.Printf("DEBUG: Upload failed for user %d: %v", u.ID, err)
+			if errors.Is(err, auth.ErrQuotaExceeded) {
+				http.Error(w, "storage quota exceeded", http.StatusRequestEntityTooLarge)
+				return
+			}
 			http.Error(w, "upload failed: "+err.Error(), http.StatusInternalServerError)
 			return
 		}
