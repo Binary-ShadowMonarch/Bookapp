@@ -42,9 +42,10 @@ type UserStore interface {
 	Update(*models.User) error
 
 	//  for refresh tokens
-	SaveRefreshToken(token string, userID int, expiresAt time.Time) error
-	DeleteRefreshToken(token string) error
-	FindRefreshToken(token string) (int, error)
+	SaveRefreshToken(tokenHash string, userID int, expiresAt time.Time) error
+	DeleteRefreshToken(tokenHash string) error
+	RotateRefreshToken(oldHash, newHash string, newExpiresAt time.Time) (userID int, err error)
+	GetRefreshTokenState(tokenHash string) (userID int, usedAt *time.Time, err error)
 	// email verification management
 	SaveVerification(email, hashedPw, code string, expiresAt time.Time) error
 	GetVerification(email, code string) (hashedPw string, err error)
@@ -251,62 +252,60 @@ func (s *Service) RequestVerification(email, password string) error {
 func (s *Service) Refresh(oldRefreshToken string) (newAccessToken, newRefreshToken string, err error) {
 	log.Printf("DEBUG: Token refresh initiated")
 
-	// first, verify the JWT signature and check if it's expired
-	if _, err := ParseToken(oldRefreshToken, TokenTypeRefresh); err != nil {
+	// first, verify the JWT signature, expiry and token type
+	claims, err := ParseToken(oldRefreshToken, TokenTypeRefresh)
+	if err != nil {
 		log.Printf("DEBUG: Failed to parse refresh token: %v", err)
 		return "", "", ErrUnauthorized
 	}
 
-	log.Printf("DEBUG: Refresh token parsed successfully")
-
-	// check if this refresh token exists in my database
-	// this prevents using old tokens that have already been used
-	userID, err := s.store.FindRefreshToken(oldRefreshToken)
-	if err != nil {
-		log.Printf("DEBUG: Refresh token not found in database: %v", err)
-		return "", "", ErrUnauthorized
-	}
-	log.Printf("DEBUG: Refresh token validated in database")
-
-	// get the user details so I can create new tokens for them
-	u, err := s.store.FindByID(userID)
-	if err != nil {
-		log.Printf("DEBUG: Critical error - can't find user for refresh: %v", err)
-		return "", "", err
-	}
-
-	// create a new access token (short-lived)
-	newAccessToken, err = CreateToken(u.Email, TokenTypeAccess, AccessTTL)
+	// create the replacement pair before touching the database
+	newAccessToken, err = CreateToken(claims.Email, TokenTypeAccess, AccessTTL)
 	if err != nil {
 		log.Printf("DEBUG: Failed to create new access token: %v", err)
 		return "", "", err
 	}
-	log.Printf("DEBUG: New access token created successfully")
 
-	// create a new refresh token (long-lived)
-	newRefreshToken, err = CreateToken(u.Email, TokenTypeRefresh, RefreshTTL)
+	newRefreshToken, err = CreateToken(claims.Email, TokenTypeRefresh, RefreshTTL)
 	if err != nil {
 		log.Printf("DEBUG: Failed to create new refresh token: %v", err)
 		return "", "", err
 	}
-	log.Printf("DEBUG: New refresh token created successfully")
 
-	// save the new refresh token to the database
-	expiresAt := time.Now().UTC().Add(RefreshTTL)
-	if err := s.store.SaveRefreshToken(newRefreshToken, u.ID, expiresAt); err != nil {
-		log.Printf("DEBUG: Failed to save new refresh token: %v", err)
-		return "", "", err
-	}
-	log.Printf("DEBUG: New refresh token saved to database")
-
-	// delete the old refresh token since it's been used
-	// this prevents the same token from being used multiple times
-	if err := s.store.DeleteRefreshToken(oldRefreshToken); err != nil {
-		log.Printf("DEBUG: Failed to delete old refresh token: %v", err)
+	// atomically mark the old token used and store the new one.
+	// only the hash of each token is ever written to the database.
+	if _, err := s.store.RotateRefreshToken(
+		hashToken(oldRefreshToken),
+		hashToken(newRefreshToken),
+		time.Now().UTC().Add(RefreshTTL),
+	); err != nil {
+		if errors.Is(err, store.ErrRefreshTokenInvalid) {
+			s.checkRefreshTokenReuse(hashToken(oldRefreshToken))
+			return "", "", ErrUnauthorized
+		}
+		log.Printf("DEBUG: Failed to rotate refresh token: %v", err)
 		return "", "", err
 	}
 
 	return newAccessToken, newRefreshToken, nil
+}
+
+// checkRefreshTokenReuse revokes every session of a user whose used refresh
+// token was replayed outside the small two-tab grace window.
+func (s *Service) checkRefreshTokenReuse(tokenHash string) {
+	userID, usedAt, err := s.store.GetRefreshTokenState(tokenHash)
+	if err != nil {
+		return
+	}
+	if usedAt == nil || time.Since(*usedAt) <= reuseGrace {
+		return
+	}
+
+	if err := s.store.DeleteAllRefreshTokensForUser(userID); err != nil {
+		log.Printf("ERROR: failed to revoke refresh tokens for user %d: %v", userID, err)
+		return
+	}
+	log.Printf("SECURITY: refresh token reuse detected for user %d; all sessions revoked", userID)
 }
 
 // Logout is now a no‑op: JWTs live client‑side until expiry.
@@ -458,8 +457,8 @@ type FileInfo struct {
 // Enhanced Logout to revoke refresh tokens
 func (s *Service) LogoutWithTokenRevocation(refreshToken string) error {
 	if refreshToken != "" {
-		// Revoke the specific refresh token
-		return s.store.DeleteRefreshToken(refreshToken)
+		// Revoke the specific refresh token by its stored hash
+		return s.store.DeleteRefreshToken(hashToken(refreshToken))
 	}
 	return nil
 }
@@ -566,7 +565,7 @@ func (s *Service) issueAndSaveTokens(u *models.User) (accessToken, refreshToken 
 	}
 
 	expiresAt := time.Now().UTC().Add(RefreshTTL)
-	if err := s.store.SaveRefreshToken(refreshToken, u.ID, expiresAt); err != nil {
+	if err := s.store.SaveRefreshToken(hashToken(refreshToken), u.ID, expiresAt); err != nil {
 		return "", "", err
 	}
 

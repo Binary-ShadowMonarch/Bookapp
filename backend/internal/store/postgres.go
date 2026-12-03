@@ -13,6 +13,8 @@ import (
 
 var ErrUserExists = errors.New("user already exists")
 var ErrUserNotFound = errors.New("user not found")
+var ErrRefreshTokenInvalid = errors.New("refresh token is invalid or already used")
+var ErrRefreshTokenNotFound = errors.New("refresh token not found")
 
 type PostgresStore struct {
 	db *sql.DB
@@ -66,34 +68,76 @@ func (p *PostgresStore) Update(u *models.User) error {
 }
 
 // SaveRefreshToken stores a new refresh token for the user.
-func (p *PostgresStore) SaveRefreshToken(token string, userID int, expiresAt time.Time) error {
+// The caller passes the SHA-256 hash of the JWT, never the raw token.
+func (p *PostgresStore) SaveRefreshToken(tokenHash string, userID int, expiresAt time.Time) error {
 	_, err := p.db.ExecContext(context.Background(), `
 		INSERT INTO refresh_tokens (token, user_id, expires_at)
 		VALUES ($1, $2, $3)
-	`, token, userID, expiresAt)
+	`, tokenHash, userID, expiresAt)
 	return err
 }
 
-// DeleteRefreshToken removes a refresh token (used for rotation or logout).
-func (p *PostgresStore) DeleteRefreshToken(token string) error {
+// DeleteRefreshToken removes a refresh token (used for logout).
+// The caller passes the SHA-256 hash of the JWT, never the raw token.
+func (p *PostgresStore) DeleteRefreshToken(tokenHash string) error {
 	_, err := p.db.ExecContext(context.Background(), `
 		DELETE FROM refresh_tokens WHERE token = $1
-	`, token)
+	`, tokenHash)
 	return err
 }
 
-// FindRefreshToken checks if a token exists in the DB and isn't expired.
-func (p *PostgresStore) FindRefreshToken(token string) (int, error) {
-	var userID int
-	err := p.db.QueryRowContext(context.Background(), `
-		SELECT user_id FROM refresh_tokens
-		WHERE token = $1 AND expires_at > now()
-	`, token).Scan(&userID)
+// RotateRefreshToken atomically marks the old token used and stores the new one.
+// Two parallel refreshes with the same token cannot both succeed: the second
+// UPDATE finds no live row and returns ErrRefreshTokenInvalid.
+func (p *PostgresStore) RotateRefreshToken(oldHash, newHash string, newExpiresAt time.Time) (userID int, err error) {
+	ctx := context.Background()
+
+	tx, err := p.db.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	err = tx.QueryRowContext(ctx, `
+		UPDATE refresh_tokens
+		SET used_at = now()
+		WHERE token = $1 AND used_at IS NULL AND expires_at > now()
+		RETURNING user_id
+	`, oldHash).Scan(&userID)
+	if err == sql.ErrNoRows {
+		return 0, ErrRefreshTokenInvalid
+	}
+	if err != nil {
+		return 0, err
+	}
+
+	if _, err := tx.ExecContext(ctx, `
+		INSERT INTO refresh_tokens (token, user_id, expires_at)
+		VALUES ($1, $2, $3)
+	`, newHash, userID, newExpiresAt); err != nil {
+		return 0, err
+	}
+
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
+	return userID, nil
+}
+
+// GetRefreshTokenState looks up a token hash so the caller can tell a used
+// token (possible replay) from an unknown one.
+func (p *PostgresStore) GetRefreshTokenState(tokenHash string) (userID int, usedAt *time.Time, err error) {
+	err = p.db.QueryRowContext(context.Background(), `
+		SELECT user_id, used_at FROM refresh_tokens WHERE token = $1
+	`, tokenHash).Scan(&userID, &usedAt)
 
 	if err == sql.ErrNoRows {
-		return 0, errors.New("invalid or expired refresh token")
+		return 0, nil, ErrRefreshTokenNotFound
 	}
-	return userID, err
+	if err != nil {
+		return 0, nil, err
+	}
+	return userID, usedAt, nil
 }
 
 // FindByID retrieves a user by their primary key.
