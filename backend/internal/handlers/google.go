@@ -100,7 +100,7 @@ func GoogleCallbackHandler(svc *auth.Service) http.HandlerFunc {
 				return
 			}
 			log.Printf("DEBUG: Google login failed: %v", err)
-			http.Error(w, "failed to sign in with google: "+err.Error(), http.StatusInternalServerError)
+			http.Error(w, "failed to sign in with google", http.StatusInternalServerError)
 			return
 		}
 
