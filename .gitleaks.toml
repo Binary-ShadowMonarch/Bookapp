@@ -1,0 +1,78 @@
+title = "Gitleaks config for Bookapp"
+
+[allowlist]
+description = "Allowlisted patterns for Bookapp"
+# Allow test files with hardcoded test secrets
+paths = [
+  "*_test.go",
+  "*_test.js",
+  "*_test.ts",
+  "*.fixtures.*",
+  "*.snap",
+]
+
+# Allow specific patterns that are known false positives
+regexes = [
+  # Test JWT secrets
+  '''(?i)test[-_]?secret''',
+  # Example/template values
+  '''(?i)example''',
+  '''(?i)placeholder''',
+  '''(?i)dummy''',
+  # Local development values
+  '''(?i)localhost''',
+  '''(?i)127\\.0\\.0\\.1''',
+]
+
+# Allow specific commits if needed (by hash)
+# commits = ["abc123..."]
+
+[rule]
+description = "Generic API key pattern"
+regex = '''(?i)(api[_-]?key|apikey)['"\\s:=]+[a-zA-Z0-9_-]{20,}'''
+tags = ["key", "api"]
+
+[rule]
+description = "AWS Access Key"
+regex = '''(A3T[A-Z0-9]|AKIA|AGPA|AIDA|AROA|AIPA|ANPA|ANVA|ASIA)[A-Z0-9]{16}'''
+tags = ["key", "aws"]
+
+[rule]
+description = "AWS Secret Key"
+regex = '''(?i)aws[_-]?secret[_-]?access[_-]?key['"\\s:=]+[a-zA-Z0-9/+=]{40}'''
+tags = ["key", "aws"]
+
+[rule]
+description = "GitHub Personal Access Token"
+regex = '''gh[pousr]_[A-Za-z0-9_]{36,251}'''
+tags = ["key", "github"]
+
+[rule]
+description = "Google API Key"
+regex = '''AIza[0-9A-Za-z\\-_]{35}'''
+tags = ["key", "google"]
+
+[rule]
+description = "JWT Token"
+regex = '''eyJ[a-zA-Z0-9_-]{5,}\\.[a-zA-Z0-9_-]{5,}\\.[a-zA-Z0-9_-]{5,}'''
+tags = ["token", "jwt"]
+
+[rule]
+description = "Private Key"
+regex = '''-----BEGIN (RSA|EC|DSA|OPENSSH) PRIVATE KEY-----'''
+tags = ["key", "private"]
+
+[rule]
+description = "Slack Token"
+regex = '''xox[baprs]-[0-9]{12}-[0-9]{12}-[0-9]{12}-[a-zA-Z0-9]{32}'''
+tags = ["key", "slack"]
+
+[rule]
+description = "Stripe API Key"
+regex = '''sk_live_[0-9a-zA-Z]{24}'''
+tags = ["key", "stripe"]
+
+[rule]
+description = "Database URL with credentials"
+regex = '''(postgres|mysql|mongodb)://[^:]+:[^@]+@'''
+tags = ["credential", "database"]
