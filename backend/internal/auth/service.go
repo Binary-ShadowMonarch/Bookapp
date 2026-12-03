@@ -17,6 +17,7 @@ import (
 	"os"
 	"strconv"
 	"strings" // for strings.SplitN
+	"sync"
 	"time"
 
 	"golang.org/x/crypto/bcrypt"
@@ -28,6 +29,40 @@ import (
 	"mime/multipart"
 	"path/filepath"
 )
+
+// Upload config (read once at startup; env overrides).
+// MAX_UPLOAD_MB: max single file size in MB (default 100).
+// USER_QUOTA_MB: per-user total storage in MB (default 1024).
+// USER_MAX_FILES: per-user file count limit (default 200).
+var (
+	MaxUploadBytes   int64 = 100 * 1024 * 1024  // 100 MB
+	UserQuotaBytes   int64 = 1024 * 1024 * 1024 // 1 GB
+	UserMaxFiles     int   = 200
+	uploadConfigOnce sync.Once
+)
+
+func initUploadConfig() {
+	uploadConfigOnce.Do(func() {
+		if v := os.Getenv("MAX_UPLOAD_MB"); v != "" {
+			if mb, err := strconv.ParseInt(v, 10, 64); err == nil && mb > 0 {
+				MaxUploadBytes = mb * 1024 * 1024
+			}
+		}
+		if v := os.Getenv("USER_QUOTA_MB"); v != "" {
+			if mb, err := strconv.ParseInt(v, 10, 64); err == nil && mb > 0 {
+				UserQuotaBytes = mb * 1024 * 1024
+			}
+		}
+		if v := os.Getenv("USER_MAX_FILES"); v != "" {
+			if n, err := strconv.Atoi(v); err == nil && n > 0 {
+				UserMaxFiles = n
+			}
+		}
+	})
+}
+
+// ErrQuotaExceeded is returned when a user exceeds their storage quota.
+var ErrQuotaExceeded = errors.New("storage quota exceeded")
 
 // these are the error messages functions return when something goes wrong
 // I use these to tell the frontend what happened
@@ -65,6 +100,7 @@ type Service struct {
 	emailSender       email.Sender
 	bucketPref        string
 	googleOAuthConfig *oauth2.Config
+	uploadMu          *sync.Map // per-user mutex for quota check-and-put
 }
 
 // NewService creates a new auth service with all the necessary connections
@@ -107,12 +143,35 @@ func NewService(us UserStore) *Service {
 	}
 
 	log.Println("DEBUG: Auth service initialization complete")
+	initUploadConfig()
 	return &Service{
 		store:             us,
 		storage:           storageProvider,
 		emailSender:       emailSender,
 		bucketPref:        "user-",           // prefix for user namespaces
 		googleOAuthConfig: googleOAuthConfig, // store it in the service
+		uploadMu:          &sync.Map{},
+	}
+}
+
+// NewServiceWithDeps creates a Service with injected dependencies.
+// This is used by tests to avoid env-var requirements and to inject fakes.
+// NewService calls this internally with real dependencies.
+func NewServiceWithDeps(
+	us UserStore,
+	st storage.Provider,
+	es email.Sender,
+	googleOAuthConfig *oauth2.Config,
+	bucketPref string,
+) *Service {
+	initUploadConfig()
+	return &Service{
+		store:             us,
+		storage:           st,
+		emailSender:       es,
+		bucketPref:        bucketPref,
+		googleOAuthConfig: googleOAuthConfig,
+		uploadMu:          &sync.Map{}, // per-user mutex for quota checks
 	}
 }
 
@@ -386,6 +445,13 @@ func (s *Service) sendVerificationEmail(to, code string) error {
 func (s *Service) UploadFile(ctx context.Context, userID int, file multipart.File, header *multipart.FileHeader) (string, error) {
 	log.Printf("DEBUG: Uploading file %s for user %d", header.Filename, userID)
 
+	// 1. Reject files larger than the configured max (defense in depth;
+	// the handler also checks, but this protects direct callers).
+	if header.Size > MaxUploadBytes {
+		log.Printf("DEBUG: File too large: %d bytes (max %d) for user %d", header.Size, MaxUploadBytes, userID)
+		return "", ErrQuotaExceeded
+	}
+
 	bucket := s.UserBucketName(userID)
 	scope := storage.UserScope(userID)
 	if err := s.storage.EnsureScope(ctx, scope); err != nil {
@@ -403,6 +469,32 @@ func (s *Service) UploadFile(ctx context.Context, userID int, file multipart.Fil
 	if err := storage.ValidateObjectName(objectName); err != nil {
 		log.Printf("DEBUG: Invalid object name generated: %v", err)
 		return "", err
+	}
+
+	// 2. Per-user mutex to serialise quota check-and-put.
+	// Single backend instance, so in-process mutex is sufficient.
+	mu, _ := s.uploadMu.LoadOrStore(userID, &sync.Mutex{})
+	userMu := mu.(*sync.Mutex)
+	userMu.Lock()
+	defer userMu.Unlock()
+
+	// 3. Check quota (file count and total bytes) before uploading.
+	objects, err := s.storage.List(ctx, scope)
+	if err != nil {
+		log.Printf("DEBUG: Failed to list files for quota check: %v", err)
+		return "", err
+	}
+	if len(objects) >= UserMaxFiles {
+		log.Printf("DEBUG: File count quota exceeded for user %d: %d/%d", userID, len(objects), UserMaxFiles)
+		return "", ErrQuotaExceeded
+	}
+	var totalBytes int64
+	for _, obj := range objects {
+		totalBytes += obj.Size
+	}
+	if totalBytes+header.Size > UserQuotaBytes {
+		log.Printf("DEBUG: Byte quota exceeded for user %d: %d + %d > %d", userID, totalBytes, header.Size, UserQuotaBytes)
+		return "", ErrQuotaExceeded
 	}
 
 	log.Printf("DEBUG: Uploading %s as %s to bucket %s", header.Filename, objectName, bucket)
