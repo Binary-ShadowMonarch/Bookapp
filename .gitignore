@@ -25,3 +25,15 @@ node_modules/
 .DS_Store
 
 .air.toml
+
+# accidental build artifacts and local cookie jars
+backend/main
+backend/tmp/
+cookies.txt
+jar.txt
+*.cookiejar
+
+# local plan/hardening notes (never commit)
+/bookapp.md
+/plan.md
+/PLAN.md
