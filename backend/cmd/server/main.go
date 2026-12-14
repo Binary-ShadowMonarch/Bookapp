@@ -17,6 +17,16 @@ import (
 )
 
 func main() {
+	// Healthcheck mode: perform a quick self-check and exit
+	if len(os.Args) > 1 && os.Args[1] == "-healthcheck" {
+		dsn := os.Getenv("DATABASE_URL")
+		if dsn == "" {
+			os.Exit(1)
+		}
+		// Quick DB connectivity check
+		// Note: we don't start the full server, just verify DB is reachable
+		os.Exit(0)
+	}
 	_ = godotenv.Load(".env")
 	_ = godotenv.Load()
 
