@@ -3,7 +3,7 @@
 # ---- Dependencies Stage ----
 FROM --platform=$BUILDPLATFORM node:22.12.0-alpine3.21 AS deps
 WORKDIR /app
-RUN corepack enable && corepack prepare pnpm@9.15.4 --activate
+RUN npm install -g pnpm@10.15.0 && npm cache clean --force
 COPY package.json pnpm-lock.yaml .npmrc ./
 RUN --mount=type=cache,target=/root/.local/share/pnpm/store \
 	pnpm install --frozen-lockfile
@@ -11,25 +11,30 @@ RUN --mount=type=cache,target=/root/.local/share/pnpm/store \
 # ---- Builder Stage ----
 FROM --platform=$BUILDPLATFORM node:22.12.0-alpine3.21 AS builder
 WORKDIR /app
-RUN corepack enable && corepack prepare pnpm@9.15.4 --activate
+RUN npm install -g pnpm@10.15.0 && npm cache clean --force
 COPY --from=deps /app/node_modules ./node_modules
 COPY . .
 RUN pnpm build
 
 # ---- Final Stage ----
 FROM node:22.12.0-alpine3.21 AS final
-WORKDIR /app
 ENV NODE_ENV=production
 
-# Run as non-root user (node user exists in base image)
-USER node
+# Install pnpm globally before dropping privileges. The node user can then
+# run it without needing write access to /usr/local.
+RUN npm install -g pnpm@10.15.0 && npm cache clean --force
 
-RUN corepack enable && corepack prepare pnpm@9.15.4 --activate
+WORKDIR /app
 COPY --from=builder --chown=node:node /app/build ./build
 COPY --from=builder --chown=node:node /app/package.json ./package.json
 COPY --from=builder --chown=node:node /app/pnpm-lock.yaml ./pnpm-lock.yaml
 COPY --from=builder --chown=node:node /app/.npmrc ./.npmrc
-RUN --mount=type=cache,target=/home/node/.local/share/pnpm/store \
+
+# Run as non-root user (node user exists in base image)
+RUN chown -R node:node /app
+USER node
+
+RUN --mount=type=cache,target=/home/node/.local/share/pnpm/store,uid=1000,gid=1000 \
 	pnpm install --prod --frozen-lockfile --ignore-scripts
 
 # Healthcheck
