@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strings"
 	"time"
 
 	"github.com/joho/godotenv"
@@ -54,16 +55,16 @@ func main() {
 	slog.SetDefault(logger)
 
 	// load DSN from ENV
-	dsn := os.Getenv("DATABASE_URL")
+	dsn := databaseDSN()
 	pgStore, err := store.NewPostgresStore(dsn)
 	if err != nil {
-		slog.Error("failed to connect to database", "error", err)
+		slog.Error("failed to connect to database", "error", redactSecrets(err.Error()))
 		os.Exit(1)
 	}
 
 	// Run migrations on startup
 	if err := runMigrationsOnStartup(dsn); err != nil {
-		slog.Error("failed to run migrations", "error", err)
+		slog.Error("failed to run migrations", "error", redactSecrets(err.Error()))
 		os.Exit(1)
 	}
 
@@ -134,66 +135,88 @@ func runMigrationsOnStartup(dsn string) error {
 	return migrate.RunMigrations(db)
 }
 
+// databaseDSN returns DATABASE_URL when set. Otherwise it returns an empty
+// connection string so lib/pq reads PGHOST/PGPORT/PGUSER/PGPASSWORD/PGDATABASE/
+// PGSSLMODE directly. That avoids embedding a password in a URL, where
+// reserved characters (%, @, /, #, ...) would corrupt or change the value.
+func databaseDSN() string {
+	return os.Getenv("DATABASE_URL")
+}
+
+func databaseConfigured() bool {
+	return os.Getenv("DATABASE_URL") != "" || os.Getenv("PGHOST") != "" || os.Getenv("PGDATABASE") != ""
+}
+
+// redactSecrets keeps startup errors loggable: driver errors can echo the DSN.
+func redactSecrets(msg string) string {
+	for _, key := range []string{"DATABASE_URL", "PGPASSWORD"} {
+		if v := os.Getenv(key); len(v) >= 4 {
+			msg = strings.ReplaceAll(msg, v, "[REDACTED]")
+		}
+	}
+	return msg
+}
+
 func runMigrations() {
-	dsn := os.Getenv("DATABASE_URL")
-	if dsn == "" {
-		slog.Error("DATABASE_URL not set")
+	dsn := databaseDSN()
+	if !databaseConfigured() {
+		slog.Error("database not configured (set DATABASE_URL or PGHOST/PGDATABASE)")
 		os.Exit(1)
 	}
 
 	db, err := sql.Open("postgres", dsn)
 	if err != nil {
-		slog.Error("failed to connect to database", "error", err)
+		slog.Error("failed to connect to database", "error", redactSecrets(err.Error()))
 		os.Exit(1)
 	}
 	defer db.Close()
 
 	if err := migrate.RunMigrations(db); err != nil {
-		slog.Error("migration failed", "error", err)
+		slog.Error("migration failed", "error", redactSecrets(err.Error()))
 		os.Exit(1)
 	}
 	slog.Info("migrations completed")
 }
 
 func showMigrationStatus() {
-	dsn := os.Getenv("DATABASE_URL")
-	if dsn == "" {
-		slog.Error("DATABASE_URL not set")
+	dsn := databaseDSN()
+	if !databaseConfigured() {
+		slog.Error("database not configured (set DATABASE_URL or PGHOST/PGDATABASE)")
 		os.Exit(1)
 	}
 
 	db, err := sql.Open("postgres", dsn)
 	if err != nil {
-		slog.Error("failed to connect to database", "error", err)
+		slog.Error("failed to connect to database", "error", redactSecrets(err.Error()))
 		os.Exit(1)
 	}
 	defer db.Close()
 
 	version, dirty, err := migrate.MigrationStatus(db)
 	if err != nil {
-		slog.Error("failed to get migration status", "error", err)
+		slog.Error("failed to get migration status", "error", redactSecrets(err.Error()))
 		os.Exit(1)
 	}
 	slog.Info("migration status", "version", version, "dirty", dirty)
 }
 
 func listMigrations() {
-	dsn := os.Getenv("DATABASE_URL")
-	if dsn == "" {
-		slog.Error("DATABASE_URL not set")
+	dsn := databaseDSN()
+	if !databaseConfigured() {
+		slog.Error("database not configured (set DATABASE_URL or PGHOST/PGDATABASE)")
 		os.Exit(1)
 	}
 
 	db, err := sql.Open("postgres", dsn)
 	if err != nil {
-		slog.Error("failed to connect to database", "error", err)
+		slog.Error("failed to connect to database", "error", redactSecrets(err.Error()))
 		os.Exit(1)
 	}
 	defer db.Close()
 
 	migrations, err := migrate.ListMigrations(db)
 	if err != nil {
-		slog.Error("failed to list migrations", "error", err)
+		slog.Error("failed to list migrations", "error", redactSecrets(err.Error()))
 		os.Exit(1)
 	}
 
@@ -210,8 +233,8 @@ func listMigrations() {
 }
 
 func healthcheck() {
-	dsn := os.Getenv("DATABASE_URL")
-	if dsn == "" {
+	dsn := databaseDSN()
+	if !databaseConfigured() {
 		os.Exit(1)
 	}
 	db, err := sql.Open("postgres", dsn)
