@@ -111,7 +111,7 @@ services:
 
   # PostgreSQL Database Service
   db:
-    image: postgres:15.10-alpine3.22
+    image: postgres:15.10-alpine3.21
     container_name: bookapp-db
     restart: always
     environment:
@@ -228,7 +228,7 @@ services:
 
   # Database Backup Service (legacy - will be replaced by restic)
   db-backup:
-    image: postgres:15.10-alpine3.22
+    image: postgres:15.10-alpine3.21
     container_name: bookapp-db-backup
     restart: always
     depends_on:
