@@ -16,7 +16,7 @@ services:
       - internal
       - proxy
     healthcheck:
-      test: ["CMD-SHELL", "wget -qO- --header 'Host: localhost' http://localhost/ >/dev/null || exit 1"]
+      test: ["CMD-SHELL", "wget -qO- --header 'Host: localhost' http://127.0.0.1/ >/dev/null || exit 1"]
       interval: 30s
       timeout: 3s
       start_period: 10s
@@ -25,8 +25,12 @@ services:
       - no-new-privileges:true
     cap_drop:
       - ALL
+    # Root master chowns temp dirs to the nginx worker user and drops to it.
     cap_add:
       - NET_BIND_SERVICE
+      - CHOWN
+      - SETGID
+      - SETUID
     read_only: true
     tmpfs:
       - /var/cache/nginx
@@ -47,7 +51,7 @@ services:
     networks:
       - internal
     healthcheck:
-      test: ["CMD-SHELL", "wget -qO- http://localhost:3000/ >/dev/null || exit 1"]
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:3000/ >/dev/null || exit 1"]
       interval: 30s
       timeout: 3s
       start_period: 10s
@@ -130,6 +134,14 @@ services:
       - no-new-privileges:true
     cap_drop:
       - ALL
+    # The postgres entrypoint chowns/chmods its data dir and drops to the
+    # postgres user; without these it exits with "Operation not permitted".
+    cap_add:
+      - CHOWN
+      - DAC_OVERRIDE
+      - FOWNER
+      - SETGID
+      - SETUID
     read_only: true
     tmpfs:
       - /tmp
@@ -151,7 +163,8 @@ services:
     networks:
       - internal
     healthcheck:
-      test: ["CMD-SHELL", "wget -qO- http://localhost:9333/cluster/status >/dev/null || exit 1"]
+      # SeaweedFS binds the advertised -ip, not loopback.
+      test: ["CMD-SHELL", "wget -qO- http://seaweedfs-master:9333/cluster/status >/dev/null || exit 1"]
       interval: 30s
       timeout: 5s
       start_period: 20s
@@ -206,7 +219,8 @@ services:
     networks:
       - internal
     healthcheck:
-      test: ["CMD-SHELL", "wget -qO- http://localhost:8888/ >/dev/null || exit 1"]
+      # SeaweedFS binds the advertised -ip, not loopback.
+      test: ["CMD-SHELL", "wget -qO- http://seaweedfs-filer:8888/ >/dev/null || exit 1"]
       interval: 30s
       timeout: 3s
       start_period: 10s
@@ -239,17 +253,23 @@ services:
       PGHOST: db
     volumes:
       - ./backups:/backups
-    entrypoint: >
-      sh -c "
-        mkdir -p /backups &&
+    # Use list form: a folded string here gets word-split by Compose and breaks the loop.
+    entrypoint:
+      - /bin/sh
+      - -c
+      - |
+        mkdir -p /backups
         while true; do
-          ts=$$(date +%F_%H%M);
-          pg_dump -h db -U $${PGUSER} $${PGDATABASE} > /backups/bookapp_backup_$${ts}.sql &&
-          echo "[+] backup $${ts} done" &&
-          find /backups -type f -mtime +7 -name '*.sql' -delete &&
-          sleep 24h;
+          ts=$(date +%F_%H%M)
+          if pg_dump -h db -U "$$PGUSER" "$$PGDATABASE" > "/backups/bookapp_backup_$${ts}.sql"; then
+            echo "[+] backup $${ts} done"
+            find /backups -type f -mtime +7 -name '*.sql' -delete
+          else
+            echo "[!] backup $${ts} failed" >&2
+            rm -f "/backups/bookapp_backup_$${ts}.sql"
+          fi
+          sleep 24h
         done
-      "
     networks:
       - internal
     security_opt:
