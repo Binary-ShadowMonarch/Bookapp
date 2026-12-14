@@ -109,7 +109,7 @@ jobs:
     steps:
       - name: Checkout code
         if: needs.prepare.outputs.should_build == 'true'
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
         with:
           ref: ${{ needs.prepare.outputs.source_ref }}
 
@@ -211,7 +211,7 @@ jobs:
       DEPLOY_MODE: ${{ needs.prepare.outputs.mode }}
     steps:
       - name: Checkout code
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
         with:
           ref: ${{ needs.prepare.outputs.source_ref }}
           persist-credentials: false
