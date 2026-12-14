@@ -89,7 +89,7 @@ jobs:
           go-version-file: backend/go.mod
           work-dir: backend
           repo-checkout: false
-          cache-dependency-path: backend/go.sum
+          cache: false
 
   docker-build-smoke:
     name: Docker Build Smoke
@@ -222,6 +222,7 @@ jobs:
         uses: actions/setup-go@v6
         with:
           go-version-file: backend/go.mod
+          cache-dependency-path: backend/go.sum
 
       - name: Initialize CodeQL
         uses: github/codeql-action/init@v4
