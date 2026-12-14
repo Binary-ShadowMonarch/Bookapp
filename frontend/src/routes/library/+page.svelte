@@ -277,31 +277,37 @@
 				<button
 					aria-label="Store"
 					class="ml-2 flex cursor-pointer items-center gap-2 rounded-full bg-indigo-500 px-3 py-1.5 text-sm font-semibold text-white shadow-sm transition hover:bg-indigo-600 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600"
-					><Store /><span class="hidden sm:inline">Store</span></button
-				><EpubUpload onBookAdded={handleBookAdded} />
+				>
+					<Store /><span class="hidden sm:inline">Store</span>
+				</button><EpubUpload onBookAdded={handleBookAdded} />
 				<div class="relative">
 					<button
 						onclick={() => (showMenu = !showMenu)}
 						class="rounded-full p-2 transition hover:bg-gray-200 dark:hover:bg-gray-700"
-						aria-label="User menu"><User class="h-6 w-6 text-gray-800 dark:text-white" /></button
+						aria-label="User menu"
 					>
+						<User class="h-6 w-6 text-gray-800 dark:text-white" />
+					</button>
 					{#if showMenu}
 						<div
 							class="absolute right-0 z-50 mt-2 w-48 rounded-lg bg-white text-sm shadow-lg dark:bg-gray-800"
 						>
 							<button
 								class="flex w-full items-center gap-2 px-4 py-2 hover:bg-gray-100 dark:hover:bg-gray-700"
-								><Settings class="h-4 w-4" /> Settings</button
-							><button
-								class="flex w-full items-center gap-2 px-4 py-2 hover:bg-gray-100 dark:hover:bg-gray-700"
-								><HelpCircle class="h-4 w-4" /> Help & Support</button
 							>
+								<Settings class="h-4 w-4" /> Settings
+							</button><button
+								class="flex w-full items-center gap-2 px-4 py-2 hover:bg-gray-100 dark:hover:bg-gray-700"
+							>
+								<HelpCircle class="h-4 w-4" /> Help & Support
+							</button>
 							<hr class="border-gray-300 dark:border-gray-600" />
 							<button
 								onclick={logout}
 								class="flex w-full items-center gap-2 px-4 py-2 text-red-500 hover:bg-red-50 dark:hover:bg-red-900"
-								><LogOut class="h-4 w-4" /> Logout</button
 							>
+								<LogOut class="h-4 w-4" /> Logout
+							</button>
 						</div>
 					{/if}
 				</div>
@@ -315,8 +321,9 @@
 						mode
 							? 'bg-white/30'
 							: ''}        "
-						>{mode === 'all' ? 'All Books' : mode[0].toUpperCase() + mode.slice(1)}</button
 					>
+						{mode === 'all' ? 'All Books' : mode[0].toUpperCase() + mode.slice(1)}
+					</button>
 				{/each}
 			</div>
 		</NavBar>
