@@ -1,0 +1,101 @@
+groups:
+  - name: bookapp-alerts
+    interval: 30s
+    rules:
+      # High error rate
+      - alert: HighErrorRate
+        expr: |
+          sum(rate(http_requests_total{status=~"5.."}[5m]))
+          /
+          sum(rate(http_requests_total[5m])) > 0.01
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "High 5xx error rate ({{ $value | humanizePercentage }})"
+          description: "More than 1% of requests are returning 5xx errors"
+
+      # High latency
+      - alert: HighLatency
+        expr: |
+          histogram_quantile(0.95, sum(rate(http_request_duration_seconds_bucket[5m])) by (le, route)) > 0.5
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "High p95 latency ({{ $value }}s)"
+          description: "Route {{ $labels.route }} has p95 latency above 500ms"
+
+      # Auth events
+      - alert: LoginFailureSpike
+        expr: |
+          rate(auth_events_total{event="login_failed"}[5m]) > 0.1
+        for: 1m
+        labels:
+          severity: warning
+        annotations:
+          summary: "High login failure rate"
+          description: "More than 6 failed logins per minute"
+
+      - alert: RefreshTokenReuseDetected
+        expr: |
+          increase(auth_events_total{event="refresh_reuse_detected"}[5m]) > 0
+        for: 0m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Refresh token reuse detected!"
+          description: "Possible session hijacking - all user sessions revoked"
+
+      - alert: VerificationLocked
+        expr: |
+          increase(auth_events_total{event="verify_locked"}[5m]) > 0
+        for: 0m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Verification code locked"
+          description: "User exceeded max verification attempts"
+
+      - alert: RateLimited
+        expr: |
+          rate(auth_events_total{event="rate_limited"}[5m]) > 0.5
+        for: 1m
+        labels:
+          severity: info
+        annotations:
+          summary: "High rate limit hits"
+          description: "Clients hitting rate limits frequently"
+
+      # Upload rejections
+      - alert: UploadRejections
+        expr: |
+          rate(upload_rejected_total[5m]) > 0.1
+        for: 1m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Upload rejections spike"
+          description: "Clients having uploads rejected frequently"
+
+      # In-flight requests
+      - alert: HighInFlightRequests
+        expr: |
+          http_in_flight > 100
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "High in-flight requests ({{ $value }})"
+          description: "Many concurrent requests - possible overload"
+
+      # Backup heartbeat
+      - alert: BackupMissed
+        expr: |
+          time() - timestamp(backup_last_success_timestamp) > 86400
+        for: 1h
+        labels:
+          severity: critical
+        annotations:
+          summary: "Backup missed"
+          description: "No successful backup in 24 hours"
