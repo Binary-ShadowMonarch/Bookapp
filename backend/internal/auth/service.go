@@ -1,6 +1,7 @@
 package auth
 
 import (
+	"bookapp/internal/books"
 	"bookapp/internal/email"
 	"bookapp/internal/models"
 	"bookapp/internal/storage"
@@ -17,6 +18,7 @@ import (
 	"os"
 	"strconv"
 	"strings" // for strings.SplitN
+	"sync"
 	"time"
 
 	"golang.org/x/crypto/bcrypt"
@@ -29,12 +31,68 @@ import (
 	"path/filepath"
 )
 
+// Upload config (read once at startup; env overrides).
+// MAX_UPLOAD_MB: max single file size in MB (default 100).
+// USER_QUOTA_MB: per-user total storage in MB (default 1024).
+// USER_MAX_FILES: per-user file count limit (default 200).
+var (
+	MaxUploadBytes   int64 = 100 * 1024 * 1024  // 100 MB
+	UserQuotaBytes   int64 = 1024 * 1024 * 1024 // 1 GB
+	UserMaxFiles     int   = 200
+	uploadConfigOnce sync.Once
+)
+
+func initUploadConfig() {
+	uploadConfigOnce.Do(func() {
+		if v := os.Getenv("MAX_UPLOAD_MB"); v != "" {
+			if mb, err := strconv.ParseInt(v, 10, 64); err == nil && mb > 0 {
+				MaxUploadBytes = mb * 1024 * 1024
+			}
+		}
+		if v := os.Getenv("USER_QUOTA_MB"); v != "" {
+			if mb, err := strconv.ParseInt(v, 10, 64); err == nil && mb > 0 {
+				UserQuotaBytes = mb * 1024 * 1024
+			}
+		}
+		if v := os.Getenv("USER_MAX_FILES"); v != "" {
+			if n, err := strconv.Atoi(v); err == nil && n > 0 {
+				UserMaxFiles = n
+			}
+		}
+	})
+}
+
+// ErrQuotaExceeded is returned when a user exceeds their storage quota.
+var ErrQuotaExceeded = errors.New("storage quota exceeded")
+
 // these are the error messages functions return when something goes wrong
 // I use these to tell the frontend what happened
 var ErrInvalidCredentials = errors.New("invalid credentials")
 var ErrUnauthorized = errors.New("unauthorized")
 var ErrEmailExistsLocal = errors.New("an account with this email already exists, please log in with your password")
 var ErrUserNotFound = errors.New("user not found")
+
+// Identity represents the authenticated user's identity from the JWT.
+// Populated by JWTMiddleware once per request; handlers read from context.
+type Identity struct {
+	UserID int
+	Email  string
+}
+
+// identityKey is the context key for storing/retrieving Identity.
+type identityKey struct{}
+
+// IdentityFromContext retrieves the Identity stored by JWTMiddleware.
+// Returns zero Identity and false if not present.
+func IdentityFromContext(ctx context.Context) (Identity, bool) {
+	id, ok := ctx.Value(identityKey{}).(Identity)
+	return id, ok
+}
+
+// WithIdentity stores Identity in the context.
+func WithIdentity(ctx context.Context, id Identity) context.Context {
+	return context.WithValue(ctx, identityKey{}, id)
+}
 
 // UserStore defines all the database operations I need
 // this is an interface so I can easily swap out different databases later
@@ -65,6 +123,7 @@ type Service struct {
 	emailSender       email.Sender
 	bucketPref        string
 	googleOAuthConfig *oauth2.Config
+	uploadMu          *sync.Map // per-user mutex for quota check-and-put
 }
 
 // NewService creates a new auth service with all the necessary connections
@@ -107,12 +166,35 @@ func NewService(us UserStore) *Service {
 	}
 
 	log.Println("DEBUG: Auth service initialization complete")
+	initUploadConfig()
 	return &Service{
 		store:             us,
 		storage:           storageProvider,
 		emailSender:       emailSender,
 		bucketPref:        "user-",           // prefix for user namespaces
 		googleOAuthConfig: googleOAuthConfig, // store it in the service
+		uploadMu:          &sync.Map{},
+	}
+}
+
+// NewServiceWithDeps creates a Service with injected dependencies.
+// This is used by tests to avoid env-var requirements and to inject fakes.
+// NewService calls this internally with real dependencies.
+func NewServiceWithDeps(
+	us UserStore,
+	st storage.Provider,
+	es email.Sender,
+	googleOAuthConfig *oauth2.Config,
+	bucketPref string,
+) *Service {
+	initUploadConfig()
+	return &Service{
+		store:             us,
+		storage:           st,
+		emailSender:       es,
+		bucketPref:        bucketPref,
+		googleOAuthConfig: googleOAuthConfig,
+		uploadMu:          &sync.Map{}, // per-user mutex for quota checks
 	}
 }
 
@@ -286,13 +368,14 @@ func (s *Service) Refresh(oldRefreshToken string) (newAccessToken, newRefreshTok
 	}
 
 	// create the replacement pair before touching the database
-	newAccessToken, err = CreateToken(claims.Email, TokenTypeAccess, AccessTTL)
+	// use UserID from the parsed claims (avoids DB lookup)
+	newAccessToken, err = CreateToken(claims.Email, claims.UserID, TokenTypeAccess, AccessTTL)
 	if err != nil {
 		log.Printf("DEBUG: Failed to create new access token: %v", err)
 		return "", "", err
 	}
 
-	newRefreshToken, err = CreateToken(claims.Email, TokenTypeRefresh, RefreshTTL)
+	newRefreshToken, err = CreateToken(claims.Email, claims.UserID, TokenTypeRefresh, RefreshTTL)
 	if err != nil {
 		log.Printf("DEBUG: Failed to create new refresh token: %v", err)
 		return "", "", err
@@ -300,17 +383,25 @@ func (s *Service) Refresh(oldRefreshToken string) (newAccessToken, newRefreshTok
 
 	// atomically mark the old token used and store the new one.
 	// only the hash of each token is ever written to the database.
-	if _, err := s.store.RotateRefreshToken(
+	// also verify that the UserID from claims matches the one from rotation
+	uid, err := s.store.RotateRefreshToken(
 		hashToken(oldRefreshToken),
 		hashToken(newRefreshToken),
 		time.Now().UTC().Add(RefreshTTL),
-	); err != nil {
+	)
+	if err != nil {
 		if errors.Is(err, store.ErrRefreshTokenInvalid) {
 			s.checkRefreshTokenReuse(hashToken(oldRefreshToken))
 			return "", "", ErrUnauthorized
 		}
 		log.Printf("DEBUG: Failed to rotate refresh token: %v", err)
 		return "", "", err
+	}
+
+	// Verify UserID matches (defense in depth: token shouldn't be usable for another user)
+	if uid != claims.UserID {
+		log.Printf("DEBUG: UserID mismatch on refresh: token uid=%d, db uid=%d", claims.UserID, uid)
+		return "", "", ErrUnauthorized
 	}
 
 	return newAccessToken, newRefreshToken, nil
@@ -340,15 +431,13 @@ func (s *Service) Logout(mail string) error {
 }
 
 // Authorize parses and verifies the Bearer token or access_token cookie.
-// Authorize extracts and validates the JWT token from a request
-// this is used by middleware to check if a user is logged in
-// it looks for the token in either the Authorization header or a cookie(for sveltekit integration)
-func (s *Service) Authorize(r *http.Request) (string, error) {
+// Returns the Identity (UserID + Email) from the JWT claims.
+// This is used by middleware to check if a user is logged in.
+func (s *Service) Authorize(r *http.Request) (Identity, error) {
 	log.Printf("DEBUG: Authorizing request: %s %s", r.Method, r.URL.Path)
 	var token string
 
 	// first, try to get the token from the Authorization header
-	// found this is the standard way APIs handle authentication
 	authHeader := r.Header.Get("Authorization")
 	parts := strings.SplitN(authHeader, " ", 2)
 	if len(parts) == 2 && parts[0] == "Bearer" {
@@ -356,11 +445,10 @@ func (s *Service) Authorize(r *http.Request) (string, error) {
 		log.Printf("DEBUG: Found token in Authorization header")
 	} else {
 		// if no Authorization header, try to get the token from a cookie
-		// this is useful for web applications(browser cookie)
 		cookie, err := r.Cookie("access_token")
 		if err != nil {
 			log.Printf("DEBUG: No token found in header or cookie")
-			return "", ErrUnauthorized
+			return Identity{}, ErrUnauthorized
 		}
 		token = cookie.Value
 		log.Printf("DEBUG: Found token in cookie")
@@ -370,11 +458,11 @@ func (s *Service) Authorize(r *http.Request) (string, error) {
 	claims, err := ParseToken(token, TokenTypeAccess)
 	if err != nil {
 		log.Printf("DEBUG: Token parsing failed: %v", err)
-		return "", ErrUnauthorized
+		return Identity{}, ErrUnauthorized
 	}
 
 	log.Printf("DEBUG: Authorization successful for %s", claims.Email)
-	return claims.Email, nil
+	return Identity{UserID: claims.UserID, Email: claims.Email}, nil
 }
 
 func (s *Service) sendVerificationEmail(to, code string) error {
@@ -385,6 +473,26 @@ func (s *Service) sendVerificationEmail(to, code string) error {
 // this is how users add new books to their library
 func (s *Service) UploadFile(ctx context.Context, userID int, file multipart.File, header *multipart.FileHeader) (string, error) {
 	log.Printf("DEBUG: Uploading file %s for user %d", header.Filename, userID)
+
+	// 1. Reject files larger than the configured max (defense in depth;
+	// the handler also checks, but this protects direct callers).
+	if header.Size > MaxUploadBytes {
+		log.Printf("DEBUG: File too large: %d bytes (max %d) for user %d", header.Size, MaxUploadBytes, userID)
+		return "", ErrQuotaExceeded
+	}
+
+	// 2. Validate file extension and derive canonical content type.
+	contentType, err := books.ValidateExtension(header.Filename)
+	if err != nil {
+		log.Printf("DEBUG: Invalid file extension for %s: %v", header.Filename, err)
+		return "", err
+	}
+
+	// 3. Validate actual file content matches the extension.
+	if err := books.ValidateBookContent(file, header, contentType); err != nil {
+		log.Printf("DEBUG: Content validation failed for %s: %v", header.Filename, err)
+		return "", err
+	}
 
 	bucket := s.UserBucketName(userID)
 	scope := storage.UserScope(userID)
@@ -405,15 +513,42 @@ func (s *Service) UploadFile(ctx context.Context, userID int, file multipart.Fil
 		return "", err
 	}
 
+	// 4. Per-user mutex to serialise quota check-and-put.
+	// Single backend instance, so in-process mutex is sufficient.
+	mu, _ := s.uploadMu.LoadOrStore(userID, &sync.Mutex{})
+	userMu := mu.(*sync.Mutex)
+	userMu.Lock()
+	defer userMu.Unlock()
+
+	// 5. Check quota (file count and total bytes) before uploading.
+	objects, err := s.storage.List(ctx, scope)
+	if err != nil {
+		log.Printf("DEBUG: Failed to list files for quota check: %v", err)
+		return "", err
+	}
+	if len(objects) >= UserMaxFiles {
+		log.Printf("DEBUG: File count quota exceeded for user %d: %d/%d", userID, len(objects), UserMaxFiles)
+		return "", ErrQuotaExceeded
+	}
+	var totalBytes int64
+	for _, obj := range objects {
+		totalBytes += obj.Size
+	}
+	if totalBytes+header.Size > UserQuotaBytes {
+		log.Printf("DEBUG: Byte quota exceeded for user %d: %d + %d > %d", userID, totalBytes, header.Size, UserQuotaBytes)
+		return "", ErrQuotaExceeded
+	}
+
 	log.Printf("DEBUG: Uploading %s as %s to bucket %s", header.Filename, objectName, bucket)
 
+	// 6. Store with canonical content type (not client-supplied).
 	if err := s.storage.Put(
 		ctx,
 		scope,
 		objectName,
 		io.LimitReader(file, header.Size),
 		header.Size,
-		header.Header.Get("Content-Type"),
+		contentType,
 	); err != nil {
 		log.Printf("DEBUG: Failed to upload file to SeaweedFS: %v", err)
 		return "", fmt.Errorf("uploading to storage: %w", err)
@@ -595,12 +730,12 @@ func (s *Service) ensureUserScope(ctx context.Context, userID int) error {
 
 // Helper function to issue and save tokens to avoid code duplication
 func (s *Service) issueAndSaveTokens(u *models.User) (accessToken, refreshToken string, err error) {
-	accessToken, err = CreateToken(u.Email, TokenTypeAccess, AccessTTL)
+	accessToken, err = CreateToken(u.Email, u.ID, TokenTypeAccess, AccessTTL)
 	if err != nil {
 		return "", "", err
 	}
 
-	refreshToken, err = CreateToken(u.Email, TokenTypeRefresh, RefreshTTL)
+	refreshToken, err = CreateToken(u.Email, u.ID, TokenTypeRefresh, RefreshTTL)
 	if err != nil {
 		return "", "", err
 	}

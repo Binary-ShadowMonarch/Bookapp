@@ -7,14 +7,16 @@ import (
 )
 
 // JWTMiddleware ensures that a valid Bearer token is present.
-// If valid, it calls next; otherwise returns 401.
+// Parses the JWT once, stores Identity in request context, calls next.
+// If invalid, returns 401.
 func JWTMiddleware(svc *auth.Service, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		// svc.Authorize returns the email from the token or error
-		if _, err := svc.Authorize(r); err != nil {
+		id, err := svc.Authorize(r)
+		if err != nil {
 			http.Error(w, "unauthorized", http.StatusUnauthorized)
 			return
 		}
-		next.ServeHTTP(w, r)
+		ctx := auth.WithIdentity(r.Context(), id)
+		next.ServeHTTP(w, r.WithContext(ctx))
 	})
 }

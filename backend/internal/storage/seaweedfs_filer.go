@@ -32,10 +32,9 @@ func NewSeaweedFSFiler(cfg SeaweedFSConfig) (*SeaweedFSFiler, error) {
 	}
 	basePath := normalizeBasePath(cfg.BasePath)
 
+	// No client-level timeout; rely on request context deadlines (T2.3).
+	// If cfg.Timeout is explicitly set, use it; otherwise nil (no timeout).
 	client := &http.Client{Timeout: cfg.Timeout}
-	if cfg.Timeout == 0 {
-		client.Timeout = 30 * time.Second
-	}
 
 	return &SeaweedFSFiler{
 		baseURL:  baseURL,

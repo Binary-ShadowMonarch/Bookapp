@@ -125,7 +125,7 @@ func TestParseToken(t *testing.T) {
 func TestCreateTokenRoundTrip(t *testing.T) {
 	t.Setenv("JWT_SECRET", testJWTSecret)
 
-	token, err := CreateToken(testEmail, TokenTypeAccess, time.Minute)
+	token, err := CreateToken(testEmail, 42, TokenTypeAccess, time.Minute)
 	if err != nil {
 		t.Fatalf("CreateToken() error = %v", err)
 	}
@@ -136,6 +136,9 @@ func TestCreateTokenRoundTrip(t *testing.T) {
 	}
 	if claims.Email != testEmail {
 		t.Errorf("email = %q, want %q", claims.Email, testEmail)
+	}
+	if claims.UserID != 42 {
+		t.Errorf("UserID = %d, want 42", claims.UserID)
 	}
 	if claims.ExpiresAt == nil {
 		t.Error("ExpiresAt = nil, want a value")
