@@ -87,7 +87,9 @@ jobs:
       - name: govulncheck
         uses: golang/govulncheck-action@v1
         with:
-          go-version-file: backend/go.mod
+          # Let the action use setup-go's default "stable" toolchain and do not
+          # pass go-version-file: passing both makes setup-go warn and prefer
+          # go-version, and go.mod's exact 1.26.0 would miss stdlib fixes.
           work-dir: backend
           repo-checkout: false
           cache: false
