@@ -3,6 +3,9 @@ name: CI
 on:
   pull_request:
   push:
+    branches:
+      - master
+      - sec/t1.5
 
 permissions:
   contents: read
@@ -149,11 +152,13 @@ jobs:
         uses: github/codeql-action/upload-sarif@v3
         with:
           sarif_file: 'trivy-frontend.sarif'
+          category: trivy-frontend
 
       - name: Upload Trivy results to GitHub Security (backend)
         uses: github/codeql-action/upload-sarif@v3
         with:
           sarif_file: 'trivy-backend.sarif'
+          category: trivy-backend
 
   trivy-config:
     name: Trivy Config Scan
