@@ -76,7 +76,14 @@ services:
     container_name: bookapp-backend
     restart: always
     environment:
-      - DATABASE_URL=postgres://${POSTGRES_USER}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB}?sslmode=disable
+      # Discrete lib/pq variables instead of a URL: passwords with reserved
+      # characters (%, @, /, #, ...) must not be URL-encoded into a DSN.
+      - PGHOST=db
+      - PGPORT=5432
+      - PGUSER=${POSTGRES_USER}
+      - PGPASSWORD=${POSTGRES_PASSWORD}
+      - PGDATABASE=${POSTGRES_DB}
+      - PGSSLMODE=disable
       - SEAWEEDFS_FILER_URL=${SEAWEEDFS_FILER_URL}
       - SEAWEEDFS_BASE_PATH=${SEAWEEDFS_BASE_PATH}
       - JWT_SECRET=${JWT_SECRET}
