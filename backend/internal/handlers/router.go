@@ -39,12 +39,14 @@ func NewRouter(svc *auth.Service) http.Handler {
 	protectedMux := http.NewServeMux()
 
 	// Default deadlines for most protected routes: 15s read, 30s write
-	defaultDeadlines := middleware.Deadlines(15*time.Second, 30*time.Second, http.StripPrefix("/protected", protectedMux))
+	defaultDeadlines := func(h http.Handler) http.Handler {
+		return middleware.Deadlines(15*time.Second, 30*time.Second, h)
+	}
 
 	// Library and profile routes
-	protectedMux.Handle("/library", defaultDeadlines)
-	protectedMux.Handle("/library/", defaultDeadlines)
-	protectedMux.Handle("/profile", defaultDeadlines)
+	protectedMux.Handle("/library", defaultDeadlines(LibraryHandler(svc)))
+	protectedMux.Handle("/library/", defaultDeadlines(LibraryHandler(svc)))
+	protectedMux.Handle("/profile", defaultDeadlines(ProfileHandler(svc)))
 
 	// Upload route: longer deadlines for large files (10 min read, 11 min write)
 	uploadDeadlines := middleware.Deadlines(10*time.Minute, 11*time.Minute, UploadHandler(svc))
@@ -54,12 +56,12 @@ func NewRouter(svc *auth.Service) http.Handler {
 	fileDeadlines := middleware.Deadlines(15*time.Second, 15*time.Minute, FilesHandler(svc))
 	protectedMux.Handle("/files/", fileDeadlines)
 
-	// wrap all protected routes with JWT middleware and CORS
-	// this checks if the user has a valid token before letting them access anything
+	// Strip the /protected prefix once, here, so the inner mux matches
+	// /library, /profile, /upload and /files/... (not /protected/library).
 	api.Handle("/protected/",
 		middleware.CORS(
 			middleware.JWTMiddleware(svc,
-				protectedMux,
+				http.StripPrefix("/protected", protectedMux),
 			),
 		),
 	)
