@@ -111,8 +111,6 @@
 			// handle different types of errors and show appropriate messages
 			if (err.message === 'invalid credentials') {
 				error = 'Invalid credentials. Please check your email and password.';
-			} else if (err.message === 'user not found') {
-				error = 'User not found. Please check your email or sign up.';
 			} else if (err.message === 'ACCOUNT ASSOCIATED WITH THIS EMAIL EXISTS SIGN IN USING GOOGLE') {
 				error = 'An account with this email already exists. Please sign in using Google.';
 			} else {

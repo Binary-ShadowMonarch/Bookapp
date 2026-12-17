@@ -1,7 +1,6 @@
 <!-- this is the EPUB upload component -->
 <!-- it handles uploading new books and displaying the library -->
 <script lang="ts">
-	import { onMount } from 'svelte';
 	import { goto } from '$app/navigation';
 	import { Upload } from 'lucide-svelte';
 
@@ -18,18 +17,6 @@
 	}
 
 	// these are the types that come from my backend API
-	interface FileInfo {
-		id: string;
-		name: string;
-		url: string;
-		size?: number;
-		mimeType?: string;
-	}
-	interface LibraryResponse {
-		files: FileInfo[];
-		total: number;
-	}
-
 	// props that get passed from the parent component
 	interface Props {
 		onBookAdded: (book: Book) => void; // callback when a new book is added
@@ -104,46 +91,6 @@
 		});
 	}
 
-	// load existing books when component mounts
-	onMount(async () => {
-		console.log('DEBUG: EpubUpload component mounting');
-		try {
-			const res = await fetch('/api/protected/library', {
-				credentials: 'include'
-			});
-			if (!res.ok) return;
-
-			// 1) Destructure the JSON into its `files` array
-			const { files }: LibraryResponse = await res.json();
-
-			// 2) Iterate each FileInfo object
-			for (const fileInfo of files) {
-				const url = fileInfo.url;
-				const blobRes = await fetch(url, { credentials: 'include' });
-				if (!blobRes.ok) continue;
-
-				const blob = await blobRes.blob();
-				const filename = fileInfo.name; // you already have the name
-				const file = new File([blob], filename, { type: blob.type });
-
-				const meta = await parseEpubMetadata(file);
-				const book: Book = {
-					id: meta.id,
-					title: meta.title,
-					author: meta.author,
-					image: meta.coverUrl || '/candle.webp',
-					status: 'unread',
-					completion: 0,
-					fileUrl: url
-				};
-
-				onBookAdded(book);
-			}
-		} catch (e) {
-			console.error('Error loading existing EPUBs:', e);
-		}
-	});
-
 	function triggerFileSelect() {
 		fileInput.click();
 	}
@@ -177,9 +124,10 @@
 				throw new Error(txt);
 			}
 			const { url: fileUrl } = await uploadRes.json();
+			const uploadedId = decodeURIComponent(fileUrl.split('/').pop() || meta.id);
 
 			const book: Book = {
-				id: meta.id,
+				id: uploadedId,
 				title: meta.title,
 				author: meta.author,
 				image: meta.coverUrl || '/candle.webp',

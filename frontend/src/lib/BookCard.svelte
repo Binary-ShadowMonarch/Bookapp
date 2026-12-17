@@ -1,6 +1,8 @@
 <!-- this is a book card component that shows a single book in the library -->
 <!-- it displays the cover image, title, author, and reading progress -->
 <script lang="ts">
+	import { Trash2 } from 'lucide-svelte';
+
 	// these are the props that get passed in from the parent component
 	export let id: string;
 	export let title: string;
@@ -10,6 +12,7 @@
 	export let completion: number = 0; // reading progress percentage
 	export let fileUrl: string; // URL to the actual book file
 	export let onOpenBook: (bookId: string, fileUrl: string) => void; // callback when book is opened
+	export let onDeleteBook: (bookId: string) => void; // callback when book is deleted
 
 	// if the cover image fails to load, show the default image instead
 	function handleImgError(event: Event) {
@@ -22,6 +25,11 @@
 	function openBook() {
 		// console.log('DEBUG: Opening book:', id, title);
 		onOpenBook(id, fileUrl);
+	}
+
+	function deleteBook(event: MouseEvent) {
+		event.stopPropagation();
+		onDeleteBook(id);
 	}
 </script>
 
@@ -38,6 +46,17 @@
 		class="absolute inset-0 z-0 h-full w-full object-cover object-center transition group-hover:brightness-90"
 		on:error={handleImgError}
 	/>
+
+	<!-- delete action -->
+	<button
+		type="button"
+		aria-label="Delete {title}"
+		title="Delete book"
+		on:click={deleteBook}
+		class="absolute top-2 right-2 z-30 rounded-full bg-red-600/90 p-2 text-white opacity-100 shadow-md transition hover:bg-red-700 focus-visible:opacity-100 sm:opacity-0 sm:group-hover:opacity-100"
+	>
+		<Trash2 class="h-4 w-4" />
+	</button>
 
 	<!-- this overlay appears when you hover over the book -->
 	<!-- it shows an "Open Book" button -->
