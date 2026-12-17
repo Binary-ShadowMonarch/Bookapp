@@ -1,1 +1,2 @@
 1b2cc00864dc2428894c2bb5979e334865ff51cb:.github/workflows/ci.yml:bookapp-database-url:80
+d1d5ef229b75d2a69df01f7150606053551581c8:loadtest/run-bench.sh:bookapp-generic-api-key:120
