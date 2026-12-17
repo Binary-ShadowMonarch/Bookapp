@@ -29,6 +29,7 @@ node_modules/
 # accidental build artifacts and local cookie jars
 backend/main
 backend/tmp/
+backend/coverage.out
 cookies.txt
 jar.txt
 *.cookiejar
