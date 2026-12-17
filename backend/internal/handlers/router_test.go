@@ -14,6 +14,9 @@ import (
 	"bookapp/internal/auth"
 	"bookapp/internal/models"
 	"bookapp/internal/storage"
+
+	"golang.org/x/oauth2"
+	"golang.org/x/oauth2/google"
 )
 
 // routerTestStore is the minimal UserStore needed by the protected handlers
@@ -94,7 +97,12 @@ func newRouterTestServer(t *testing.T) (http.Handler, string) {
 	t.Setenv("JWT_SECRET", "router-test-secret-router-test-secret-32")
 
 	user := &models.User{ID: 7, Email: "reader@example.com", Provider: "local"}
-	svc := auth.NewServiceWithDeps(&routerTestStore{user: user}, routerTestStorage{}, nil, nil, "user-")
+	googleCfg := &oauth2.Config{
+		ClientID: "router-test-client",
+		Endpoint: google.Endpoint,
+		Scopes:   []string{"openid", "email", "profile"},
+	}
+	svc := auth.NewServiceWithDeps(&routerTestStore{user: user}, routerTestStorage{}, nil, googleCfg, "user-")
 	token, err := auth.CreateToken(user.Email, user.ID, auth.TokenTypeAccess, time.Minute)
 	if err != nil {
 		t.Fatalf("CreateToken: %v", err)
@@ -186,6 +194,59 @@ func TestProtectedRoutesAreMounted(t *testing.T) {
 			if tt.wantBody != "" && !strings.Contains(rec.Body.String(), tt.wantBody) {
 				t.Fatalf("%s %s: body = %q, want it to contain %q",
 					tt.method, tt.path, rec.Body.String(), tt.wantBody)
+			}
+		})
+	}
+}
+
+// TestRouteContract pins the API paths called by the frontend.
+//
+// Update this table when frontend/src changes: generate the list with
+//
+//	grep -rn "/api/" frontend/src --include='*.svelte' --include='*.ts'
+//
+// All requests are unauthenticated GETs: protected routes must answer 401 and
+// POST-only routes 405; public routes keep their expected status. A 404 means
+// a frontend fetch points at a route the backend does not mount (the #46 class
+// of bug). /api/signup/resend is intentionally absent: the verify page's
+// resend action calls it but the backend route does not exist yet (out of
+// scope, documented in PLAN.md).
+func TestRouteContract(t *testing.T) {
+	router, _ := newRouterTestServer(t)
+
+	tests := []struct {
+		name     string
+		path     string
+		wantCode int
+	}{
+		{name: "library", path: "/api/protected/library", wantCode: http.StatusUnauthorized},
+		{name: "library progress", path: "/api/protected/library/progress", wantCode: http.StatusUnauthorized},
+		{name: "library progress query", path: "/api/protected/library/progress?bookId=book-1", wantCode: http.StatusUnauthorized},
+		{name: "upload", path: "/api/protected/upload", wantCode: http.StatusUnauthorized},
+		{name: "file download", path: "/api/protected/files/user-1/book.epub", wantCode: http.StatusUnauthorized},
+		{name: "profile", path: "/api/protected/profile", wantCode: http.StatusUnauthorized},
+		{name: "refresh", path: "/api/refresh", wantCode: http.StatusMethodNotAllowed},
+		{name: "logout", path: "/api/logout", wantCode: http.StatusMethodNotAllowed},
+		{name: "login", path: "/api/login", wantCode: http.StatusMethodNotAllowed},
+		{name: "register request", path: "/api/register/request", wantCode: http.StatusMethodNotAllowed},
+		{name: "register verify", path: "/api/register/verify", wantCode: http.StatusMethodNotAllowed},
+		{name: "google login", path: "/api/auth/google/login", wantCode: http.StatusTemporaryRedirect},
+		{name: "google callback", path: "/api/auth/google/callback", wantCode: http.StatusBadRequest},
+		{name: "healthz", path: "/api/healthz", wantCode: http.StatusOK},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodGet, tt.path, nil)
+			rec := httptest.NewRecorder()
+			router.ServeHTTP(rec, req)
+
+			if rec.Code == http.StatusNotFound {
+				t.Fatalf("GET %s: 404 means the route is not mounted", tt.path)
+			}
+			if rec.Code != tt.wantCode {
+				t.Fatalf("GET %s: status = %d, want %d (body %q)",
+					tt.path, rec.Code, tt.wantCode, rec.Body.String())
 			}
 		})
 	}
