@@ -24,7 +24,7 @@ func Metrics(next http.Handler) http.Handler {
 		duration := time.Since(start)
 		route := routePattern(r)
 
-		metrics.HTTPRequestsTotal.WithLabelValues(r.Method, route, httpStatusText(rw.status)).Inc()
+		metrics.HTTPRequestsTotal.WithLabelValues(metricMethod(r.Method), route, httpStatusText(rw.status)).Inc()
 		metrics.HTTPRequestDuration.WithLabelValues(route).Observe(duration.Seconds())
 	})
 }
