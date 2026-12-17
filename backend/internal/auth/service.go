@@ -13,6 +13,7 @@ import (
 	"errors" // for ErrInvalidCredentials,ErrUnauthorized, errors.New
 	"fmt"
 	"log"
+	"log/slog"
 	"math/big"
 	"net/http"
 	"os"
@@ -72,6 +73,10 @@ var ErrUnauthorized = errors.New("unauthorized")
 var ErrEmailExistsLocal = errors.New("an account with this email already exists, please log in with your password")
 var ErrUserNotFound = errors.New("user not found")
 
+// ErrProgressUnavailable is returned when the configured store does not
+// implement ProgressStore (for example, minimal test stores).
+var ErrProgressUnavailable = errors.New("reading progress store is not available")
+
 // Identity represents the authenticated user's identity from the JWT.
 // Populated by JWTMiddleware once per request; handlers read from context.
 type Identity struct {
@@ -112,6 +117,14 @@ type UserStore interface {
 	ConsumeVerificationAttempt(email string, max int) (hashedPw, code string, err error)
 	DeleteVerification(email string) error
 	DeleteAllRefreshTokensForUser(userID int) error
+}
+
+// ProgressStore persists per-user reading progress. It is separate from
+// UserStore so auth-only test stores do not need to implement it.
+type ProgressStore interface {
+	GetReadingProgress(ctx context.Context, userID int, bookID string) (progress int, location string, err error)
+	SaveReadingProgress(ctx context.Context, userID int, bookID string, progress int, location string) error
+	DeleteReadingProgress(ctx context.Context, userID int, bookID string) error
 }
 
 // Service contains all my authentication and file storage logic
@@ -499,12 +512,49 @@ func (s *Service) ListFiles(ctx context.Context, userID int) ([]storage.ObjectIn
 	return objects, nil
 }
 
-// DeleteFile removes a file from the user's bucket
+// DeleteFile removes a file from the user's bucket and clears any reading
+// progress saved for it.
 func (s *Service) DeleteFile(ctx context.Context, userID int, fileName string) error {
 	if err := storage.ValidateObjectName(fileName); err != nil {
 		return err
 	}
-	return s.storage.Delete(ctx, storage.UserScope(userID), fileName)
+	if err := s.storage.Delete(ctx, storage.UserScope(userID), fileName); err != nil {
+		return err
+	}
+	if ps, ok := s.store.(ProgressStore); ok {
+		if err := ps.DeleteReadingProgress(ctx, userID, fileName); err != nil {
+			slog.Warn("failed to delete reading progress after file delete",
+				"user_id", userID, "error", err)
+		}
+	}
+	return nil
+}
+
+func (s *Service) progressStore() (ProgressStore, error) {
+	ps, ok := s.store.(ProgressStore)
+	if !ok {
+		return nil, ErrProgressUnavailable
+	}
+	return ps, nil
+}
+
+// GetReadingProgress returns the saved progress for a user's book, or zero
+// values when nothing has been saved yet.
+func (s *Service) GetReadingProgress(ctx context.Context, userID int, bookID string) (int, string, error) {
+	ps, err := s.progressStore()
+	if err != nil {
+		return 0, "", err
+	}
+	return ps.GetReadingProgress(ctx, userID, bookID)
+}
+
+// SaveReadingProgress upserts the progress for a user's book.
+func (s *Service) SaveReadingProgress(ctx context.Context, userID int, bookID string, progress int, location string) error {
+	ps, err := s.progressStore()
+	if err != nil {
+		return err
+	}
+	return ps.SaveReadingProgress(ctx, userID, bookID, progress, location)
 }
 
 // GetFileInfo returns detailed information about a specific file
