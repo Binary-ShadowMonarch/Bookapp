@@ -84,6 +84,13 @@ jobs:
       - name: Test
         run: go test -race ./...
 
+      - name: Reject standard log package in production code
+        run: |
+          if grep -rnE '\blog\.(Print|Printf|Println|Fatal|Fatalf|Fatalln|Panic)\b' --include='*.go' . | grep -v '_test\.go'; then
+            echo "Use log/slog instead of the standard log package in non-test Go code."
+            exit 1
+          fi
+
       - name: govulncheck
         uses: golang/govulncheck-action@v1
         with:
