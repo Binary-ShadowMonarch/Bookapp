@@ -8,11 +8,13 @@ import (
 	"bookapp/internal/store"
 	"context"
 	"database/sql"
+	"errors"
 	"log/slog"
 	"net/http"
 	"os"
 	"os/signal"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/joho/godotenv"
@@ -99,28 +101,43 @@ func main() {
 		}
 	}()
 
-	slog.Info("backend server listening", "addr", srv.Addr)
-
-	// Graceful shutdown
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	// Graceful shutdown: docker stop sends SIGTERM, so listen for both.
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
+	slog.Info("backend server listening", "addr", srv.Addr)
+
+	serveErr := make(chan error, 1)
 	go func() {
-		<-ctx.Done()
-		slog.Info("shutting down...")
-		shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
-		if err := srv.Shutdown(shutdownCtx); err != nil {
-			slog.Error("server shutdown error", "error", err)
-		}
-		if err := metricsSrv.Shutdown(shutdownCtx); err != nil {
-			slog.Error("metrics server shutdown error", "error", err)
-		}
+		serveErr <- srv.ListenAndServe()
 	}()
 
-	if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
-		slog.Error("server error", "error", err)
-		os.Exit(1)
+	select {
+	case err := <-serveErr:
+		// Server stopped on its own (for example, the port was unavailable).
+		if err != nil && !errors.Is(err, http.ErrServerClosed) {
+			slog.Error("server error", "error", err)
+			_ = pgStore.Close()
+			os.Exit(1)
+		}
+	case <-ctx.Done():
+	}
+
+	const shutdownGrace = 30 * time.Second
+	slog.Info("shutting down", "grace", shutdownGrace.String())
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), shutdownGrace)
+	defer cancel()
+
+	// Stop accepting connections and wait for in-flight requests (including
+	// slow book downloads) before closing the database below them.
+	if err := srv.Shutdown(shutdownCtx); err != nil {
+		slog.Error("server shutdown error", "error", err)
+	}
+	if err := metricsSrv.Shutdown(shutdownCtx); err != nil {
+		slog.Error("metrics server shutdown error", "error", err)
+	}
+	if err := pgStore.Close(); err != nil {
+		slog.Error("database close error", "error", err)
 	}
 	slog.Info("server stopped")
 }
