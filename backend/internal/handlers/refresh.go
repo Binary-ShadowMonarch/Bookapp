@@ -2,7 +2,7 @@ package handlers
 
 import (
 	"bookapp/internal/auth"
-	"log"
+	"log/slog"
 	"net/http"
 	"time"
 )
@@ -20,11 +20,9 @@ type RefreshResponse struct {
 // when the access token expires, the frontend calls this to get new tokens
 func RefreshHandler(svc *auth.Service) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		log.Println("DEBUG: Token refresh request received")
-
 		// only allow POST requests for security
 		if r.Method != http.MethodPost {
-			log.Printf("DEBUG: Refresh method not allowed: %s", r.Method)
+			slog.Debug("refresh method not allowed", "method", r.Method)
 			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 			return
 		}
@@ -33,23 +31,21 @@ func RefreshHandler(svc *auth.Service) http.HandlerFunc {
 		// this token is used to get new access and refresh tokens
 		oldTokenCookie, err := r.Cookie("refresh_token")
 		if err != nil {
-			log.Printf("DEBUG: No refresh token found in cookie: %v", err)
+			slog.Debug("refresh without refresh token cookie", "error", err)
 			http.Error(w, "unauthorized: no refresh token", http.StatusUnauthorized)
 			return
 		}
-
-		log.Printf("DEBUG: Attempting to refresh tokens")
 
 		// exchange the old refresh token for new access and refresh tokens
 		// this is called token rotation and it's more secure
 		newAccessToken, newRefreshToken, err := svc.Refresh(oldTokenCookie.Value)
 		if err != nil {
-			log.Printf("DEBUG: Token refresh failed: %v", err)
+			slog.Debug("token refresh failed", "error", err)
 			http.Error(w, "unauthorized: invalid refresh token", http.StatusUnauthorized)
 			return
 		}
 
-		log.Printf("DEBUG: Tokens refreshed successfully, setting new cookies")
+		slog.Debug("tokens refreshed")
 		secure := secureCookie(r)
 
 		// set the new access token as a secure cookie
@@ -76,7 +72,6 @@ func RefreshHandler(svc *auth.Service) http.HandlerFunc {
 
 		// send back a success response (no content needed)
 		// the new cookies are what matter
-		log.Println("DEBUG: Token refresh complete")
 		w.WriteHeader(http.StatusNoContent)
 	}
 }
