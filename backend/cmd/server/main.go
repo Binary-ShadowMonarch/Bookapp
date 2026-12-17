@@ -78,9 +78,10 @@ func main() {
 	// 2) wire up handlers
 	router := handlers.NewRouter(authSvc)
 
-	// Wrap router with request ID and access log middleware
-	router = middleware.RequestID(router)
+	// Wrap router with request ID and access log middleware.
+	// RequestID must be outermost so AccessLog sees the ID in the request context.
 	router = middleware.AccessLog(router)
+	router = middleware.RequestID(router)
 
 	// 3) start server
 	srv := &http.Server{
