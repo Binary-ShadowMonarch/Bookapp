@@ -62,6 +62,23 @@ jobs:
     defaults:
       run:
         working-directory: backend
+    services:
+      postgres:
+        image: postgres:15
+        env:
+          POSTGRES_USER: bookapp
+          POSTGRES_PASSWORD: bookapp
+          POSTGRES_DB: bookapp
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    env:
+      DATABASE_URL: postgres://bookapp:bookapp@localhost:5432/bookapp?sslmode=disable
+      JWT_SECRET: ci-test-secret-ci-test-secret-ci-test
     steps:
       - name: Checkout code
         uses: actions/checkout@v7
@@ -81,8 +98,36 @@ jobs:
       - name: Vet
         run: go vet ./...
 
-      - name: Test
-        run: go test -race ./...
+      - name: Run database migrations
+        run: go run ./cmd/server migrate
+
+      - name: Test with integration tag and coverage
+        run: go test -race -tags integration -coverprofile=coverage.out ./...
+
+      - name: Print coverage summary
+        run: |
+          total_line=$(go tool cover -func=coverage.out | tail -1)
+          echo "Backend coverage: \`$total_line\`" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Enforce coverage minimum
+        env:
+          COVERAGE_MIN: ${{ vars.COVERAGE_MIN }}
+        run: |
+          if [ -z "${COVERAGE_MIN}" ]; then
+            echo "COVERAGE_MIN repository variable is not set; skipping coverage gate."
+            exit 0
+          fi
+          total=$(go tool cover -func=coverage.out | tail -1 | awk '{gsub("%", "", $3); print $3}')
+          echo "Coverage: ${total}% (minimum ${COVERAGE_MIN}%)"
+          awk -v total="$total" -v min="$COVERAGE_MIN" 'BEGIN { if (total + 0 < min + 0) { printf "Coverage %.2f%% is below COVERAGE_MIN %s%%\n", total, min; exit 1 } }'
+
+      - name: Upload coverage profile
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: backend-coverage
+          path: backend/coverage.out
+          if-no-files-found: warn
 
       - name: Reject standard log package in production code
         run: |
