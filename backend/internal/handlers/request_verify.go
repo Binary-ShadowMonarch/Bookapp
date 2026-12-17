@@ -5,7 +5,7 @@ import (
 	"bookapp/internal/store"
 	"errors"
 	"fmt"
-	"log"
+	"log/slog"
 	"net/http"
 )
 
@@ -13,11 +13,9 @@ import (
 // this sends a verification code to someone's email when they register
 func RequestVerifyHandler(svc *auth.Service) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		log.Println("DEBUG: Email verification request initiated")
-
 		// only allow POST requests for security
 		if r.Method != http.MethodPost {
-			log.Printf("DEBUG: Request verify method not allowed: %s", r.Method)
+			slog.Debug("request verify method not allowed", "method", r.Method)
 			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 			return
 		}
@@ -26,11 +24,11 @@ func RequestVerifyHandler(svc *auth.Service) http.HandlerFunc {
 		email := r.FormValue("mail")
 		password := r.FormValue("password")
 
-		log.Printf("DEBUG: Requesting verification email for %s", email)
+		slog.Debug("requesting verification email")
 
 		// send the verification email through my auth service
 		if err := svc.RequestVerification(email, password); err != nil {
-			log.Printf("DEBUG: Verification request failed for %s: %v", email, err)
+			slog.Warn("verification request failed", "error", err)
 			if errors.Is(err, store.ErrVerificationTooSoon) {
 				w.Header().Set("Retry-After", "60")
 				http.Error(w, "please wait before requesting another code", http.StatusTooManyRequests)
@@ -40,7 +38,7 @@ func RequestVerifyHandler(svc *auth.Service) http.HandlerFunc {
 			return
 		}
 
-		log.Printf("DEBUG: Verification email sent successfully to %s", email)
+		slog.Info("verification email sent")
 		fmt.Fprintln(w, "OK")
 	}
 }
