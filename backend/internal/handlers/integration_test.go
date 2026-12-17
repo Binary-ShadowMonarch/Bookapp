@@ -4,10 +4,8 @@ package handlers
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
-	"io"
-	"log"
+	"fmt"
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
@@ -16,7 +14,9 @@ import (
 	"time"
 
 	"bookapp/internal/auth"
+	"bookapp/internal/models"
 	"bookapp/internal/storage"
+	"bookapp/internal/store"
 )
 
 // TestIntegrationLoginRefresh tests the login -> refresh flow with real services.
@@ -44,17 +44,19 @@ func TestIntegrationLoginRefresh(t *testing.T) {
 		t.Fatalf("storage: %v", err)
 	}
 
-	svc := auth.NewServiceWithDeps(pgStore, st, &fakeIntegrationEmailSender{}, nil, "user-", nil)
+	svc := auth.NewServiceWithDeps(pgStore, st, &fakeIntegrationEmailSender{}, nil, "user-")
 	router := NewRouter(svc)
 
 	// Create a test user via direct DB (since we need a verified user)
+	hashed, err := auth.HashPassword("password")
+	if err != nil {
+		t.Fatalf("HashPassword: %v", err)
+	}
 	user := &models.User{
-		Email:          "integration-login-test@example.com",
-		HashedPassword: "hashed-password",
+		Email:          fmt.Sprintf("integration-login-test-%d@example.com", time.Now().UnixNano()),
+		HashedPassword: hashed,
 		Provider:       "local",
 	}
-	// Clean up any existing
-	pgStore.DeleteUserByEmail(user.Email) // ignore error
 	if err := pgStore.Create(user); err != nil {
 		t.Fatalf("Create user: %v", err)
 	}
@@ -136,16 +138,19 @@ func TestIntegrationUploadDownload(t *testing.T) {
 		t.Fatalf("storage: %v", err)
 	}
 
-	svc := auth.NewServiceWithDeps(pgStore, st, &fakeIntegrationEmailSender{}, nil, "user-", nil)
+	svc := auth.NewServiceWithDeps(pgStore, st, &fakeIntegrationEmailSender{}, nil, "user-")
 	router := NewRouter(svc)
 
 	// Create test user
+	hashed, err := auth.HashPassword("password")
+	if err != nil {
+		t.Fatalf("HashPassword: %v", err)
+	}
 	user := &models.User{
-		Email:          "integration-upload-test@example.com",
-		HashedPassword: "hashed-password",
+		Email:          fmt.Sprintf("integration-upload-test-%d@example.com", time.Now().UnixNano()),
+		HashedPassword: hashed,
 		Provider:       "local",
 	}
-	pgStore.DeleteUserByEmail(user.Email) // ignore error
 	if err := pgStore.Create(user); err != nil {
 		t.Fatalf("Create user: %v", err)
 	}
@@ -175,8 +180,10 @@ func TestIntegrationUploadDownload(t *testing.T) {
 	// Upload a file
 	var buf bytes.Buffer
 	writer := multipart.NewWriter(&buf)
-	part, _ := writer.CreateFormFile("file", "test.epub")
-	part.Write(make([]byte, 4096))
+	part, _ := writer.CreateFormFile("file", "test.pdf")
+	pdf := make([]byte, 4096)
+	copy(pdf, "%PDF-")
+	part.Write(pdf)
 	writer.Close()
 
 	uploadReq := httptest.NewRequest(http.MethodPost, "/api/protected/upload", &buf)

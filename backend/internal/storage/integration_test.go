@@ -4,11 +4,9 @@ package storage
 
 import (
 	"context"
-	"errors"
+	"io"
 	"os"
 	"testing"
-
-	"bookapp/internal/storage"
 )
 
 func getEnv(key, fallback string) string {
@@ -140,7 +138,7 @@ type zeroReader struct {
 
 func (z *zeroReader) Read(p []byte) (int, error) {
 	if z.pos >= len(z.data) {
-		return 0, errors.New("EOF")
+		return 0, io.EOF
 	}
 	n := copy(p, z.data[z.pos:])
 	z.pos += n

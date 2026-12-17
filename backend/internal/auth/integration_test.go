@@ -3,18 +3,14 @@
 package auth
 
 import (
-	"context"
 	"errors"
 	"fmt"
-	"io"
-	"log"
 	"os"
 	"sync"
 	"testing"
 	"time"
 
 	"bookapp/internal/models"
-	"bookapp/internal/storage"
 	"bookapp/internal/store"
 )
 
@@ -57,6 +53,12 @@ func TestIntegrationRotateRefreshTokenConcurrency(t *testing.T) {
 	if err := st.Create(user); err != nil {
 		t.Fatalf("Create user: %v", err)
 	}
+	// Create does not populate the generated ID; read it back.
+	found, err := st.FindByEmail(user.Email)
+	if err != nil {
+		t.Fatalf("FindByEmail: %v", err)
+	}
+	user = found
 
 	// Create initial refresh token
 	refreshToken, err := CreateToken(user.Email, user.ID, TokenTypeRefresh, RefreshTTL)
@@ -78,7 +80,7 @@ func TestIntegrationRotateRefreshTokenConcurrency(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			_, _, err := st.RotateRefreshToken(hash, hashToken("new-"+fmt.Sprintf("%d", time.Now().UnixNano())), time.Now().UTC().Add(RefreshTTL))
+			_, err := st.RotateRefreshToken(hash, hashToken("new-"+fmt.Sprintf("%d", time.Now().UnixNano())), time.Now().UTC().Add(RefreshTTL))
 			results <- err
 		}()
 	}
@@ -156,98 +158,8 @@ func TestIntegrationVerificationAttemptCounter(t *testing.T) {
 		t.Errorf("exactly %d attempts should succeed, got %d", maxVerifyAttempts, successCount)
 	}
 
-	// Verify the attempt count in DB
-	var attempts int
-	err := st.DB.QueryRowContext(context.Background(),
-		`SELECT attempts FROM email_verifications WHERE email = $1`, email).Scan(&attempts)
-	if err != nil {
-		t.Fatalf("query attempts: %v", err)
-	}
-	if attempts != maxVerifyAttempts {
-		t.Errorf("attempts in DB = %d, want %d", attempts, maxVerifyAttempts)
+	// A further guess is rejected because the attempt cap has been reached.
+	if _, _, err := st.ConsumeVerificationAttempt(email, maxVerifyAttempts); !errors.Is(err, store.ErrTooManyAttempts) {
+		t.Errorf("ConsumeVerificationAttempt after cap: got %v, want ErrTooManyAttempts", err)
 	}
 }
-
-// zeroReader is an io.Reader that returns zeros.
-type zeroReader struct {
-	data []byte
-	pos  int
-}
-
-func (z *zeroReader) Read(p []byte) (int, error) {
-	if z.pos >= len(z.data) {
-		return 0, errors.New("EOF")
-	}
-	n := copy(p, z.data[z.pos:])
-	z.pos += n
-	return n, nil
-}
-
-func getEnv(key, fallback string) string {
-	if v := os.Getenv(key); v != "" {
-		return v
-	}
-	return fallback
-}
-
-// fakeIntegrationEmailSender implements email.Sender for integration tests.
-type fakeIntegrationEmailSender struct{}
-
-func (fakeIntegrationEmailSender) SendVerificationCode(to, code string) error { return nil }
-
-// fakeIntegrationFile implements multipart.File for integration tests.
-type fakeIntegrationFile struct {
-	size int64
-	data []byte
-	pos  int64
-}
-
-func (f *fakeIntegrationFile) Read(p []byte) (int, error) {
-	if f.pos >= f.size {
-		return 0, errors.New("EOF")
-	}
-	n := copy(p, f.data[f.pos:])
-	f.pos += int64(n)
-	return n, nil
-}
-
-func (f *fakeIntegrationFile) Seek(offset int64, whence int) (int64, error) {
-	var newPos int64
-	switch whence {
-	case 0: // SeekStart
-		newPos = offset
-	case 1: // SeekCurrent
-		newPos = f.pos + offset
-	case 2: // SeekEnd
-		newPos = f.size + offset
-	}
-	if newPos < 0 {
-		newPos = 0
-	}
-	if newPos > f.size {
-		newPos = f.size
-	}
-	f.pos = newPos
-	return f.pos, nil
-}
-
-func (f *fakeIntegrationFile) Close() error { return nil }
-
-func (f *fakeIntegrationFile) ReadAt(p []byte, off int64) (int, error) {
-	if off >= f.size {
-		return 0, errors.New("EOF")
-	}
-	n := copy(p, f.data[off:])
-	return n, nil
-}
-
-// multipartFileHeader implements the parts of multipart.FileHeader we need.
-type multipartFileHeader struct {
-	filename string
-	size     int64
-}
-
-func (m *multipartFileHeader) Size() int64                 { return m.size }
-func (m *multipartFileHeader) Filename() string            { return m.filename }
-func (m *multipartFileHeader) Open() (io.Reader, error)    { return nil, nil }
-func (m *multipartFileHeader) Header() map[string][]string { return nil }
