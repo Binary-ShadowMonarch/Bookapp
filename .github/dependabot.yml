@@ -42,3 +42,9 @@ updates:
       day: "monday"
       time: "09:00"
     open-pull-requests-limit: 5
+    ignore:
+      # Node major releases alternate between LTS and odd non-LTS lines
+      # (e.g. 25). Stay on the pinned LTS major until we bump it deliberately.
+      - dependency-name: "node"
+        update-types:
+          - "version-update:semver-major"
