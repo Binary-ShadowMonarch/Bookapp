@@ -4,7 +4,7 @@ import (
 	"database/sql"
 	"embed"
 	"fmt"
-	"log"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"sort"
@@ -43,10 +43,10 @@ func RunMigrations(db *sql.DB) error {
 	defer func() {
 		srcErr, dbErr := m.Close()
 		if srcErr != nil {
-			log.Printf("migration source close error: %v", srcErr)
+			slog.Warn("migration source close error", "error", srcErr)
 		}
 		if dbErr != nil {
-			log.Printf("migration db close error: %v", dbErr)
+			slog.Warn("migration db close error", "error", dbErr)
 		}
 	}()
 
@@ -54,7 +54,7 @@ func RunMigrations(db *sql.DB) error {
 		return fmt.Errorf("apply migrations: %w", err)
 	}
 
-	log.Println("Migrations applied successfully")
+	slog.Info("migrations applied successfully")
 	return nil
 }
 
