@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1.7
 
 # ---- Dependencies Stage ----
-FROM --platform=$BUILDPLATFORM node:24.23.0-alpine3.24 AS deps
+FROM --platform=$BUILDPLATFORM node:24.24.0-alpine3.24 AS deps
 WORKDIR /app
 RUN npm install -g pnpm@10.15.0 && npm cache clean --force
 COPY package.json pnpm-lock.yaml .npmrc ./
@@ -9,7 +9,7 @@ RUN --mount=type=cache,target=/root/.local/share/pnpm/store \
 	pnpm install --frozen-lockfile
 
 # ---- Builder Stage ----
-FROM --platform=$BUILDPLATFORM node:24.23.0-alpine3.24 AS builder
+FROM --platform=$BUILDPLATFORM node:24.24.0-alpine3.24 AS builder
 WORKDIR /app
 RUN npm install -g pnpm@10.15.0 && npm cache clean --force
 COPY --from=deps /app/node_modules ./node_modules
@@ -17,7 +17,7 @@ COPY . .
 RUN pnpm build
 
 # ---- Final Stage ----
-FROM node:24.23.0-alpine3.24 AS final
+FROM node:24.24.0-alpine3.24 AS final
 ENV NODE_ENV=production
 
 # Install pnpm globally before dropping privileges. The node user can then
