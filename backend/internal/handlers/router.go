@@ -4,7 +4,6 @@ package handlers
 import (
 	"bookapp/internal/auth"
 	"bookapp/internal/middleware"
-	"log"
 	"net/http"
 	"time"
 )
@@ -13,8 +12,6 @@ import (
 // this is where I wire up all the endpoints and middleware
 // think of it as the traffic controller for all incoming requests
 func NewRouter(svc *auth.Service) http.Handler {
-	log.Println("DEBUG: Setting up router - this is where all the magic happens")
-
 	mux := http.NewServeMux()
 
 	// all my API routes go under /api prefix to keep things organized
@@ -23,7 +20,6 @@ func NewRouter(svc *auth.Service) http.Handler {
 
 	// these are the public routes anyone can access (no login needed)
 	// registration and login stuff basically
-	log.Println("DEBUG: Setting up public routes (registration, login, etc.)")
 	api.Handle("/healthz", middleware.CORS(HealthHandler()))
 	api.Handle("/register/request", middleware.CORS(RequestVerifyHandler(svc)))
 	api.Handle("/register/verify", middleware.CORS(VerifyHandler(svc)))
@@ -35,7 +31,6 @@ func NewRouter(svc *auth.Service) http.Handler {
 
 	// these routes need authentication - user must be logged in
 	// I'll wrap them with JWT middleware to check if they have valid tokens
-	log.Println("DEBUG: Setting up protected routes (need login)")
 	protectedMux := http.NewServeMux()
 
 	// Default deadlines for most protected routes: 15s read, 30s write
@@ -69,7 +64,6 @@ func NewRouter(svc *auth.Service) http.Handler {
 
 	// finally, mount everything under /api prefix
 	// so all my routes will be like /api/login, /api/protected/library, etc.
-	log.Println("DEBUG: Router setup complete - all routes mounted under /api")
 	mux.Handle("/api/", http.StripPrefix("/api", api))
 
 	// Wrap the entire mux with metrics
