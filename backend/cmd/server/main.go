@@ -3,6 +3,8 @@ package main
 import (
 	"bookapp/internal/auth"
 	"bookapp/internal/handlers"
+	"bookapp/internal/maintenance"
+	"bookapp/internal/metrics"
 	"bookapp/internal/middleware"
 	"bookapp/internal/migrate"
 	"bookapp/internal/store"
@@ -14,6 +16,7 @@ import (
 	"os"
 	"os/signal"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -105,6 +108,27 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
+	// Hourly cleanup of expired refresh tokens and email verifications.
+	// It shares the shutdown context so a signal stops it before the DB closes.
+	backgroundCtx, cancelBackground := context.WithCancel(ctx)
+	defer cancelBackground()
+	var backgroundWG sync.WaitGroup
+	backgroundWG.Add(1)
+	go func() {
+		defer backgroundWG.Done()
+		maintenance.Run(backgroundCtx, time.Hour, pgStore, func(refreshTokens, emailVerifications int64, err error) {
+			if err != nil {
+				slog.Warn("expired row cleanup failed", "error", redactSecrets(err.Error()))
+				return
+			}
+			metrics.CleanupDeletedTotal.WithLabelValues(metrics.TableRefreshTokens).Add(float64(refreshTokens))
+			metrics.CleanupDeletedTotal.WithLabelValues(metrics.TableEmailVerifications).Add(float64(emailVerifications))
+			slog.Info("expired rows cleaned",
+				"refresh_tokens", refreshTokens,
+				"email_verifications", emailVerifications)
+		})
+	}()
+
 	slog.Info("backend server listening", "addr", srv.Addr)
 
 	serveErr := make(chan error, 1)
@@ -136,6 +160,9 @@ func main() {
 	if err := metricsSrv.Shutdown(shutdownCtx); err != nil {
 		slog.Error("metrics server shutdown error", "error", err)
 	}
+	// Stop the cleanup loop and wait for it to leave the DB before closing.
+	cancelBackground()
+	backgroundWG.Wait()
 	if err := pgStore.Close(); err != nil {
 		slog.Error("database close error", "error", err)
 	}

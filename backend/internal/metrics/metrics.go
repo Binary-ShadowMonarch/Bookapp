@@ -49,7 +49,22 @@ var (
 		[]string{"reason"},
 	)
 
+	// Expired-row cleanup metrics
+	CleanupDeletedTotal = promauto.NewCounterVec(
+		prometheus.CounterOpts{
+			Name: "cleanup_deleted_total",
+			Help: "Total number of expired rows deleted by the cleanup job",
+		},
+		[]string{"table"},
+	)
+
 	// DB stats collector will be registered separately
+)
+
+// Fixed values for CleanupDeletedTotal's "table" label.
+const (
+	TableRefreshTokens      = "refresh_tokens"
+	TableEmailVerifications = "email_verifications"
 )
 
 // RecordAuthEvent records an auth event.

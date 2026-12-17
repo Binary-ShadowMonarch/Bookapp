@@ -239,17 +239,41 @@ func (p *PostgresStore) DeleteVerification(email string) error {
 	return err
 }
 
-//	func StartCleanupTasks(db *sql.DB) {
-//		go func() {
-//			for {
-//				_, _ = db.Exec(`DELETE FROM refresh_tokens WHERE expires_at < now()`)
-//				_, _ = db.Exec(`DELETE FROM email_verification WHERE created_at < now() - interval '1 day'`)
-//				time.Sleep(24 * time.Hour)
-//			}
-//		}()
-//	}
 func (p *PostgresStore) DeleteAllRefreshTokensForUser(userID int) error {
 	_, err := p.db.ExecContext(context.Background(),
 		`DELETE FROM refresh_tokens WHERE user_id = $1`, userID)
 	return err
+}
+
+// DeleteExpired removes expired refresh tokens and email verifications.
+// It returns how many rows of each table were deleted.
+func (p *PostgresStore) DeleteExpired(ctx context.Context) (refreshTokens, emailVerifications int64, err error) {
+	tx, err := p.db.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, 0, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	res, err := tx.ExecContext(ctx, `DELETE FROM refresh_tokens WHERE expires_at < now()`)
+	if err != nil {
+		return 0, 0, err
+	}
+	refreshTokens, err = res.RowsAffected()
+	if err != nil {
+		return 0, 0, err
+	}
+
+	res, err = tx.ExecContext(ctx, `DELETE FROM email_verifications WHERE expires_at < now()`)
+	if err != nil {
+		return 0, 0, err
+	}
+	emailVerifications, err = res.RowsAffected()
+	if err != nil {
+		return 0, 0, err
+	}
+
+	if err := tx.Commit(); err != nil {
+		return 0, 0, err
+	}
+	return refreshTokens, emailVerifications, nil
 }
