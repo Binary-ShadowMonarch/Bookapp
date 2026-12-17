@@ -33,6 +33,14 @@ func NewPostgresStore(dsn string) (*PostgresStore, error) {
 	return &PostgresStore{db: db}, nil
 }
 
+// Close closes the underlying database connection pool.
+func (p *PostgresStore) Close() error {
+	if p == nil || p.db == nil {
+		return nil
+	}
+	return p.db.Close()
+}
+
 func (p *PostgresStore) Create(u *models.User) error {
 	// provider 'local' or 'google', etc.
 	_, err := p.db.ExecContext(context.Background(), `

@@ -75,6 +75,8 @@ services:
       context: ./backend
     container_name: bookapp-backend
     restart: always
+    # Graceful shutdown drains in-flight requests for up to 30s.
+    stop_grace_period: 40s
     environment:
       # Discrete lib/pq variables instead of a URL: passwords with reserved
       # characters (%, @, /, #, ...) must not be URL-encoded into a DSN.
