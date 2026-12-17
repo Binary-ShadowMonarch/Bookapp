@@ -3,7 +3,7 @@ package handlers
 
 import (
 	"bookapp/internal/auth"
-	"log"
+	"log/slog"
 	"net/http"
 	"time"
 )
@@ -12,11 +12,9 @@ import (
 // this clears the user's session and invalidates their tokens
 func LogoutHandler(svc *auth.Service) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		log.Println("DEBUG: Logout request received")
-
 		// only allow POST requests for security
 		if r.Method != http.MethodPost {
-			log.Printf("DEBUG: Logout method not allowed: %s", r.Method)
+			slog.Debug("logout method not allowed", "method", r.Method)
 			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 			return
 		}
@@ -25,14 +23,14 @@ func LogoutHandler(svc *auth.Service) http.HandlerFunc {
 		// if it exists, I'll revoke it in my database
 		refreshCookie, err := r.Cookie("refresh_token")
 		if err == nil {
-			log.Printf("DEBUG: Revoking refresh token")
 			// revoke the refresh token so it can't be used again
-			_ = svc.LogoutWithTokenRevocation(refreshCookie.Value)
+			if err := svc.LogoutWithTokenRevocation(refreshCookie.Value); err != nil {
+				slog.Warn("failed to revoke refresh token on logout", "error", err)
+			}
 		} else {
-			log.Printf("DEBUG: No refresh token found to revoke: %v", err)
+			slog.Debug("logout without refresh token", "error", err)
 		}
 
-		log.Printf("DEBUG: Clearing authentication cookies")
 		secure := secureCookie(r)
 
 		// clear the access token cookie by setting it to expire in the past
@@ -58,7 +56,6 @@ func LogoutHandler(svc *auth.Service) http.HandlerFunc {
 			Path:     "/",
 		})
 
-		log.Println("DEBUG: Logout complete")
 		w.WriteHeader(http.StatusNoContent)
 	}
 }

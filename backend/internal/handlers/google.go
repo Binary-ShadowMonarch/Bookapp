@@ -5,7 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"fmt"
-	"log"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"time"
@@ -19,8 +19,6 @@ const stateCookieName = "oauthstate"
 // this redirects users to Google's login page
 func GoogleLoginHandler(svc *auth.Service) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		log.Println("DEBUG: Google login initiated")
-
 		// generate a random state string for security
 		// this prevents CSRF attacks by making sure the callback comes from Google
 		b := make([]byte, 16)
@@ -44,7 +42,6 @@ func GoogleLoginHandler(svc *auth.Service) http.HandlerFunc {
 		// get the Google OAuth URL from my auth service
 		// this URL will take users to Google's login page
 		url := svc.GoogleAuthCodeURL(state)
-		log.Printf("DEBUG: Redirecting to Google OAuth URL")
 		http.Redirect(w, r, url, http.StatusTemporaryRedirect)
 	}
 }
@@ -53,13 +50,11 @@ func GoogleLoginHandler(svc *auth.Service) http.HandlerFunc {
 // this is where Google sends users after they log in successfully
 func GoogleCallbackHandler(svc *auth.Service) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		log.Println("DEBUG: Google OAuth callback received")
-
 		// first, check the state cookie to make sure this is a legitimate callback
 		// this prevents CSRF attacks
 		stateCookie, err := r.Cookie(stateCookieName)
 		if err != nil {
-			log.Printf("DEBUG: OAuth state cookie not found: %v", err)
+			slog.Debug("oauth state cookie not found", "error", err)
 			http.Error(w, "state cookie not found", http.StatusBadRequest)
 			return
 		}
@@ -67,23 +62,21 @@ func GoogleCallbackHandler(svc *auth.Service) http.HandlerFunc {
 		// compare the state from the cookie with the state from the URL
 		// they should match if this is a legitimate callback
 		if r.URL.Query().Get("state") != stateCookie.Value {
-			log.Printf("DEBUG: OAuth state validation failed")
+			slog.Warn("oauth state validation failed")
 			http.Error(w, "invalid oauth state", http.StatusBadRequest)
 			return
 		}
 
-		log.Printf("DEBUG: OAuth state verified successfully")
+		slog.Debug("oauth state verified")
 
 		// get the authorization code from Google
 		// this code is what I'll exchange for access tokens
 		code := r.URL.Query().Get("code")
 		if code == "" {
-			log.Println("DEBUG: No authorization code received from Google")
+			slog.Debug("google callback missing authorization code")
 			http.Error(w, "no authorization code", http.StatusBadRequest)
 			return
 		}
-
-		log.Printf("DEBUG: Exchanging authorization code for tokens")
 
 		// exchange the code for access and refresh tokens
 		// this also handles user registration if they're new
@@ -92,19 +85,19 @@ func GoogleCallbackHandler(svc *auth.Service) http.HandlerFunc {
 			// handle the special case where someone tries to use Google login
 			// but they already have a local account with the same email
 			if err == auth.ErrEmailExistsLocal {
-				log.Printf("DEBUG: Google login failed - email already exists locally")
+				slog.Warn("google login rejected: local account exists")
 				errorMessage := "A Local account exists with this email, please login with your password." // the error message
 				redirectURL := fmt.Sprintf("/login?error=%s", url.QueryEscape(errorMessage))
 				// redirect to login page with an error message
 				http.Redirect(w, r, redirectURL, http.StatusSeeOther)
 				return
 			}
-			log.Printf("DEBUG: Google login failed: %v", err)
+			slog.Error("google login failed", "error", err)
 			http.Error(w, "failed to sign in with google", http.StatusInternalServerError)
 			return
 		}
 
-		log.Printf("DEBUG: Google login successful, setting cookies")
+		slog.Info("google login succeeded")
 		secure := secureCookie(r)
 
 		// set the access token as a secure cookie
@@ -132,7 +125,6 @@ func GoogleCallbackHandler(svc *auth.Service) http.HandlerFunc {
 
 		// redirect the user to the library page
 		// they're now logged in and can access their books
-		log.Printf("DEBUG: Redirecting user to library after successful Google login")
 		http.Redirect(w, r,
 			"/library",
 			http.StatusSeeOther,

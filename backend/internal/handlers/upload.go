@@ -4,7 +4,7 @@ import (
 	"bookapp/internal/auth"
 	"encoding/json"
 	"errors"
-	"log"
+	"log/slog"
 	"net/http"
 )
 
@@ -12,17 +12,15 @@ import (
 // this is how users add new books to their library
 func UploadHandler(svc *auth.Service) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		log.Println("DEBUG: Upload request received")
-
 		// Identity already validated by JWTMiddleware; read from context
 		id, ok := auth.IdentityFromContext(r.Context())
 		if !ok {
-			log.Printf("DEBUG: Upload unauthorized: no identity in context")
+			slog.Warn("upload unauthorized: no identity in context")
 			http.Error(w, "unauthorized", http.StatusUnauthorized)
 			return
 		}
 
-		log.Printf("DEBUG: User %d attempting to upload file", id.UserID)
+		slog.Debug("upload attempt", "user_id", id.UserID)
 
 		// Limit the request body to max upload size + 1MB for multipart overhead.
 		// This prevents a client from sending a huge body that fills disk/memory.
@@ -34,11 +32,11 @@ func UploadHandler(svc *auth.Service) http.HandlerFunc {
 		if err := r.ParseMultipartForm(8 << 20); err != nil {
 			var maxBytesErr *http.MaxBytesError
 			if errors.As(err, &maxBytesErr) {
-				log.Printf("DEBUG: Upload body too large: %v", err)
+				slog.Warn("upload body too large", "user_id", id.UserID, "error", err)
 				http.Error(w, "file too large", http.StatusRequestEntityTooLarge)
 				return
 			}
-			log.Printf("DEBUG: Failed to parse upload form: %v", err)
+			slog.Warn("failed to parse upload form", "user_id", id.UserID, "error", err)
 			http.Error(w, "could not parse form", http.StatusBadRequest)
 			return
 		}
@@ -46,7 +44,7 @@ func UploadHandler(svc *auth.Service) http.HandlerFunc {
 		// get the actual file from the form
 		file, header, err := r.FormFile("file")
 		if err != nil {
-			log.Printf("DEBUG: No file found in upload request: %v", err)
+			slog.Warn("upload missing file", "user_id", id.UserID, "error", err)
 			http.Error(w, "file is required", http.StatusBadRequest)
 			return
 		}
@@ -54,18 +52,20 @@ func UploadHandler(svc *auth.Service) http.HandlerFunc {
 
 		// Double-check the declared Content-Length (multipart header) against the limit.
 		if header.Size > auth.MaxUploadBytes {
-			log.Printf("DEBUG: File too large: %d bytes (max %d) for user %d", header.Size, auth.MaxUploadBytes, id.UserID)
+			slog.Warn("upload file too large",
+				"user_id", id.UserID, "size", header.Size, "max_bytes", auth.MaxUploadBytes)
 			http.Error(w, "file too large", http.StatusRequestEntityTooLarge)
 			return
 		}
 
-		log.Printf("DEBUG: Uploading file %s (%d bytes) for user %d", header.Filename, header.Size, id.UserID)
+		slog.Debug("uploading file",
+			"user_id", id.UserID, "filename", header.Filename, "size", header.Size)
 
 		// upload the file to my storage
 		// this saves the book file in the user's personal folder
 		url, err := svc.UploadFile(r.Context(), id.UserID, file, header)
 		if err != nil {
-			log.Printf("DEBUG: Upload failed for user %d: %v", id.UserID, err)
+			slog.Error("upload failed", "user_id", id.UserID, "error", err)
 			if errors.Is(err, auth.ErrQuotaExceeded) {
 				http.Error(w, "storage quota exceeded", http.StatusRequestEntityTooLarge)
 				return
@@ -74,7 +74,8 @@ func UploadHandler(svc *auth.Service) http.HandlerFunc {
 			return
 		}
 
-		log.Printf("DEBUG: Successfully uploaded %s for user %d", header.Filename, id.UserID)
+		slog.Info("upload succeeded",
+			"user_id", id.UserID, "filename", header.Filename, "size", header.Size)
 
 		// send back the URL where the file was saved
 		// the frontend might use this for something, I'm not sure yet

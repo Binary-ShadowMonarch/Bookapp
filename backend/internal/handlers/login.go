@@ -3,7 +3,7 @@ package handlers
 
 import (
 	"bookapp/internal/auth"
-	"log"
+	"log/slog"
 	"net/http"
 	"time"
 )
@@ -13,11 +13,9 @@ import (
 // this is probably the most important function since everyone needs to login
 func LoginHandler(svc *auth.Service) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		log.Println("DEBUG: Login attempt received")
-
 		// only allow POST requests for login (security thing)
 		if r.Method != http.MethodPost {
-			log.Println("DEBUG: Login failed - wrong HTTP method:", r.Method)
+			slog.Debug("login method not allowed", "method", r.Method)
 			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 			return
 		}
@@ -27,18 +25,15 @@ func LoginHandler(svc *auth.Service) http.HandlerFunc {
 		mail := r.FormValue("mail")
 		pw := r.FormValue("password")
 
-		log.Printf("DEBUG: Attempting login for email: %s", mail)
-
 		// try to authenticate the user with my auth service
 		// this will check if the email/password combo is correct
 		accessToken, refreshToken, err := svc.Login(mail, pw)
 		if err != nil {
-			log.Printf("DEBUG: Login failed for %s: %v", mail, err)
+			slog.Warn("login failed", "error", err)
 			http.Error(w, err.Error(), http.StatusUnauthorized)
 			return
 		}
 
-		log.Printf("DEBUG: Login successful for %s, setting cookies", mail)
 		secure := secureCookie(r)
 
 		// set the access token as a secure cookie
@@ -69,7 +64,6 @@ func LoginHandler(svc *auth.Service) http.HandlerFunc {
 
 		// send back a success response (no content needed)
 		// the cookies are what matter, not the response body
-		log.Println("DEBUG: Login complete, sending success response")
 		w.WriteHeader(http.StatusNoContent)
 	}
 }

@@ -5,7 +5,7 @@ import (
 	"bookapp/internal/store"
 	"errors"
 	"fmt"
-	"log"
+	"log/slog"
 	"net/http"
 )
 
@@ -13,11 +13,9 @@ import (
 // this is used when someone registers and needs to verify their email
 func VerifyHandler(svc *auth.Service) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		log.Println("DEBUG: Email verification request received")
-
 		// only allow POST requests for security
 		if r.Method != http.MethodPost {
-			log.Printf("DEBUG: Verify method not allowed: %s", r.Method)
+			slog.Debug("verify method not allowed", "method", r.Method)
 			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 			return
 		}
@@ -26,11 +24,11 @@ func VerifyHandler(svc *auth.Service) http.HandlerFunc {
 		email := r.FormValue("mail")
 		code := r.FormValue("code")
 
-		log.Printf("DEBUG: Attempting to verify email %s with code", email)
+		slog.Debug("verifying email code")
 
 		// verify the code with my auth service
 		if err := svc.VerifyCode(email, code); err != nil {
-			log.Printf("DEBUG: Email verification failed for %s: %v", email, err)
+			slog.Warn("email verification failed", "error", err)
 			if errors.Is(err, store.ErrTooManyAttempts) {
 				http.Error(w, "too many attempts, request a new code", http.StatusTooManyRequests)
 				return
@@ -39,7 +37,7 @@ func VerifyHandler(svc *auth.Service) http.HandlerFunc {
 			return
 		}
 
-		log.Printf("DEBUG: Email verification successful for %s", email)
+		slog.Info("email verified")
 		fmt.Fprintln(w, "verified")
 	}
 }

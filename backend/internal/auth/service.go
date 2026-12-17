@@ -12,7 +12,6 @@ import (
 	"crypto/subtle"
 	"errors" // for ErrInvalidCredentials,ErrUnauthorized, errors.New
 	"fmt"
-	"log"
 	"log/slog"
 	"math/big"
 	"net/http"
@@ -142,29 +141,28 @@ type Service struct {
 // NewService creates a new auth service with all the necessary connections
 // this sets up storage for file handling and Google OAuth for login
 func NewService(us UserStore) *Service {
-	log.Println("DEBUG: Initializing auth service")
-
 	filerURL := requiredEnv("SEAWEEDFS_FILER_URL")
 	storageProvider, err := storage.NewSeaweedFSFiler(storage.SeaweedFSConfig{
 		FilerURL: filerURL,
 		BasePath: getEnv("SEAWEEDFS_BASE_PATH", "/bookapp"),
 	})
 	if err != nil {
-		log.Fatalf("CRITICAL: Failed to initialize SeaweedFS filer client: %v", err)
+		slog.Error("failed to initialize SeaweedFS filer client", "error", err)
+		os.Exit(1)
 	}
-	log.Printf("DEBUG: Connected to SeaweedFS filer at %s", filerURL)
+	slog.Debug("connected to SeaweedFS filer", "url", filerURL)
 
 	emailSender, err := email.NewResendSender(
 		requiredEnv("RESEND_API_KEY"),
 		requiredEnv("RESEND_EMAIL"),
 	)
 	if err != nil {
-		log.Fatalf("CRITICAL: Failed to initialize Resend email sender: %v", err)
+		slog.Error("failed to initialize Resend email sender", "error", err)
+		os.Exit(1)
 	}
 
 	// set up Google OAuth configuration
 	// this is what allows users to login with their Google account
-	log.Println("DEBUG: Setting up Google OAuth configuration")
 	googleOAuthConfig := &oauth2.Config{
 		ClientID:     os.Getenv("GOOGLE_CLIENT_ID"),
 		ClientSecret: os.Getenv("GOOGLE_CLIENT_SECRET"),
@@ -178,7 +176,6 @@ func NewService(us UserStore) *Service {
 		Endpoint: google.Endpoint,
 	}
 
-	log.Println("DEBUG: Auth service initialization complete")
 	initUploadConfig()
 	return &Service{
 		store:             us,
@@ -228,16 +225,14 @@ func newVerificationCode() (string, error) {
 // RequestVerification handles the first step of user registration
 // this saves(mail and code) and sends a verification email with a code to confirm the user's email address
 func (s *Service) RequestVerification(email, password string) error {
-	log.Printf("DEBUG: Requesting verification for email: %s", email)
-
 	// validate the input - email can't be empty, password must be 8-72 bytes
 	// 72 bytes is the bcrypt limit; longer passwords are truncated by bcrypt
 	if email == "" || len(password) < 8 {
-		log.Printf("DEBUG: Invalid credentials for verification - email: %s, password length: %d", email, len(password))
+		slog.Debug("invalid verification request", "password_length", len(password))
 		return errors.New("invalid credentials")
 	}
 	if len([]byte(password)) > 72 {
-		log.Printf("DEBUG: Password too long for %s: %d bytes", email, len([]byte(password)))
+		slog.Debug("verification password too long", "password_bytes", len([]byte(password)))
 		return errors.New("password must be at most 72 bytes")
 	}
 
@@ -246,15 +241,15 @@ func (s *Service) RequestVerification(email, password string) error {
 	if err != nil {
 		// if the error is "user not found", that's good - it means this is a new registration
 		if err == store.ErrUserNotFound {
-			log.Printf("DEBUG: New user registration for %s", email)
+			slog.Debug("new user verification requested")
 			// user NOT found - continue with verification process (this is for new registrations)
 		} else {
 			// some other database error occurred
-			log.Printf("DEBUG: Database error during verification request: %v", err)
+			slog.Error("database error during verification request", "error", err)
 			return err
 		}
 	} else {
-		log.Printf("DEBUG: User already exists for %s with provider %s", email, u.Provider)
+		slog.Debug("verification requested for existing user", "provider", u.Provider)
 		if u.Provider == "local" {
 
 			return fmt.Errorf("ACCOUNT ASSOCIATED WITH THIS EMAIL EXISTS SIGN IN USING PASSWORD")
@@ -266,40 +261,38 @@ func (s *Service) RequestVerification(email, password string) error {
 	// hash the password before storing it
 	hashed, err := HashPassword(password)
 	if err != nil {
-		log.Printf("DEBUG: Failed to hash password for %s: %v", email, err)
+		slog.Error("failed to hash password", "error", err)
 		return err
 	}
 
 	// generate a random 6-digit verification code
 	code, err := newVerificationCode()
 	if err != nil {
-		log.Printf("DEBUG: Failed to generate verification code for %s: %v", email, err)
+		slog.Error("failed to generate verification code", "error", err)
 		return err
 	}
 	expires := time.Now().UTC().Add(5 * time.Minute) // code expires in 5 minutes
 
-	log.Printf("DEBUG: Generated verification code for %s, expires at %v", email, expires)
+	slog.Debug("verification code generated", "expires_at", expires)
 
 	// save the verification data to the database
 	if err := s.store.SaveVerification(email, hashed, code, expires); err != nil {
-		log.Printf("DEBUG: Failed to save verification for %s: %v", email, err)
+		slog.Error("failed to save verification", "error", err)
 		return err
 	}
 
 	// send the verification email to the user
-	log.Printf("DEBUG: Sending verification email to %s", email)
+	slog.Debug("sending verification email")
 	return s.sendVerificationEmail(email, code)
 }
 
 // Refresh exchanges an old refresh token for new access and refresh tokens
 // this is called token rotation and it's more secure than just extending tokens
 func (s *Service) Refresh(oldRefreshToken string) (newAccessToken, newRefreshToken string, err error) {
-	log.Printf("DEBUG: Token refresh initiated")
-
 	// first, verify the JWT signature, expiry and token type
 	claims, err := ParseToken(oldRefreshToken, TokenTypeRefresh)
 	if err != nil {
-		log.Printf("DEBUG: Failed to parse refresh token: %v", err)
+		slog.Debug("failed to parse refresh token", "error", err)
 		return "", "", ErrUnauthorized
 	}
 
@@ -307,13 +300,13 @@ func (s *Service) Refresh(oldRefreshToken string) (newAccessToken, newRefreshTok
 	// use UserID from the parsed claims (avoids DB lookup)
 	newAccessToken, err = CreateToken(claims.Email, claims.UserID, TokenTypeAccess, AccessTTL)
 	if err != nil {
-		log.Printf("DEBUG: Failed to create new access token: %v", err)
+		slog.Error("failed to create access token", "user_id", claims.UserID, "error", err)
 		return "", "", err
 	}
 
 	newRefreshToken, err = CreateToken(claims.Email, claims.UserID, TokenTypeRefresh, RefreshTTL)
 	if err != nil {
-		log.Printf("DEBUG: Failed to create new refresh token: %v", err)
+		slog.Error("failed to create refresh token", "user_id", claims.UserID, "error", err)
 		return "", "", err
 	}
 
@@ -330,16 +323,18 @@ func (s *Service) Refresh(oldRefreshToken string) (newAccessToken, newRefreshTok
 			s.checkRefreshTokenReuse(hashToken(oldRefreshToken))
 			return "", "", ErrUnauthorized
 		}
-		log.Printf("DEBUG: Failed to rotate refresh token: %v", err)
+		slog.Error("failed to rotate refresh token", "user_id", claims.UserID, "error", err)
 		return "", "", err
 	}
 
 	// Verify UserID matches (defense in depth: token shouldn't be usable for another user)
 	if uid != claims.UserID {
-		log.Printf("DEBUG: UserID mismatch on refresh: token uid=%d, db uid=%d", claims.UserID, uid)
+		slog.Warn("refresh token user mismatch",
+			"token_user_id", claims.UserID, "db_user_id", uid)
 		return "", "", ErrUnauthorized
 	}
 
+	slog.Debug("refresh token rotated", "user_id", uid)
 	return newAccessToken, newRefreshToken, nil
 }
 
@@ -355,10 +350,10 @@ func (s *Service) checkRefreshTokenReuse(tokenHash string) {
 	}
 
 	if err := s.store.DeleteAllRefreshTokensForUser(userID); err != nil {
-		log.Printf("ERROR: failed to revoke refresh tokens for user %d: %v", userID, err)
+		slog.Error("failed to revoke refresh tokens", "user_id", userID, "error", err)
 		return
 	}
-	log.Printf("SECURITY: refresh token reuse detected for user %d; all sessions revoked", userID)
+	slog.Warn("refresh_token_reuse", "user_id", userID)
 }
 
 // Logout is now a no‑op: JWTs live client‑side until expiry.
@@ -370,7 +365,7 @@ func (s *Service) Logout(mail string) error {
 // Returns the Identity (UserID + Email) from the JWT claims.
 // This is used by middleware to check if a user is logged in.
 func (s *Service) Authorize(r *http.Request) (Identity, error) {
-	log.Printf("DEBUG: Authorizing request: %s %s", r.Method, r.URL.Path)
+	slog.Debug("authorizing request", "method", r.Method, "path", r.URL.Path)
 	var token string
 
 	// first, try to get the token from the Authorization header
@@ -378,26 +373,26 @@ func (s *Service) Authorize(r *http.Request) (Identity, error) {
 	parts := strings.SplitN(authHeader, " ", 2)
 	if len(parts) == 2 && parts[0] == "Bearer" {
 		token = parts[1]
-		log.Printf("DEBUG: Found token in Authorization header")
+		slog.Debug("access token in authorization header")
 	} else {
 		// if no Authorization header, try to get the token from a cookie
 		cookie, err := r.Cookie("access_token")
 		if err != nil {
-			log.Printf("DEBUG: No token found in header or cookie")
+			slog.Debug("no access token in header or cookie")
 			return Identity{}, ErrUnauthorized
 		}
 		token = cookie.Value
-		log.Printf("DEBUG: Found token in cookie")
+		slog.Debug("access token in cookie")
 	}
 
 	// parse and validate the token
 	claims, err := ParseToken(token, TokenTypeAccess)
 	if err != nil {
-		log.Printf("DEBUG: Token parsing failed: %v", err)
+		slog.Debug("token parsing failed", "error", err)
 		return Identity{}, ErrUnauthorized
 	}
 
-	log.Printf("DEBUG: Authorization successful for %s", claims.Email)
+	slog.Debug("authorized request", "user_id", claims.UserID)
 	return Identity{UserID: claims.UserID, Email: claims.Email}, nil
 }
 
@@ -408,32 +403,33 @@ func (s *Service) sendVerificationEmail(to, code string) error {
 // UploadFile uploads a book file to the user's personal storage bucket
 // this is how users add new books to their library
 func (s *Service) UploadFile(ctx context.Context, userID int, file multipart.File, header *multipart.FileHeader) (string, error) {
-	log.Printf("DEBUG: Uploading file %s for user %d", header.Filename, userID)
+	slog.Debug("uploading file", "user_id", userID, "filename", header.Filename)
 
 	// 1. Reject files larger than the configured max (defense in depth;
 	// the handler also checks, but this protects direct callers).
 	if header.Size > MaxUploadBytes {
-		log.Printf("DEBUG: File too large: %d bytes (max %d) for user %d", header.Size, MaxUploadBytes, userID)
+		slog.Warn("upload file too large",
+			"user_id", userID, "size", header.Size, "max_bytes", MaxUploadBytes)
 		return "", ErrQuotaExceeded
 	}
 
 	// 2. Validate file extension and derive canonical content type.
 	contentType, err := books.ValidateExtension(header.Filename)
 	if err != nil {
-		log.Printf("DEBUG: Invalid file extension for %s: %v", header.Filename, err)
+		slog.Warn("invalid upload extension", "user_id", userID, "error", err)
 		return "", err
 	}
 
 	// 3. Validate actual file content matches the extension.
 	if err := books.ValidateBookContent(file, header, contentType); err != nil {
-		log.Printf("DEBUG: Content validation failed for %s: %v", header.Filename, err)
+		slog.Warn("upload content validation failed", "user_id", userID, "error", err)
 		return "", err
 	}
 
 	bucket := s.UserBucketName(userID)
 	scope := storage.UserScope(userID)
 	if err := s.storage.EnsureScope(ctx, scope); err != nil {
-		log.Printf("DEBUG: Failed to ensure user scope: %v", err)
+		slog.Error("failed to ensure user scope", "user_id", userID, "error", err)
 		return "", err
 	}
 
@@ -445,7 +441,7 @@ func (s *Service) UploadFile(ctx context.Context, userID int, file multipart.Fil
 		filepath.Ext(header.Filename),
 	)
 	if err := storage.ValidateObjectName(objectName); err != nil {
-		log.Printf("DEBUG: Invalid object name generated: %v", err)
+		slog.Error("invalid upload object name", "user_id", userID, "error", err)
 		return "", err
 	}
 
@@ -459,11 +455,12 @@ func (s *Service) UploadFile(ctx context.Context, userID int, file multipart.Fil
 	// 5. Check quota (file count and total bytes) before uploading.
 	objects, err := s.storage.List(ctx, scope)
 	if err != nil {
-		log.Printf("DEBUG: Failed to list files for quota check: %v", err)
+		slog.Error("failed to list files for quota check", "user_id", userID, "error", err)
 		return "", err
 	}
 	if len(objects) >= UserMaxFiles {
-		log.Printf("DEBUG: File count quota exceeded for user %d: %d/%d", userID, len(objects), UserMaxFiles)
+		slog.Warn("upload file count quota exceeded",
+			"user_id", userID, "count", len(objects), "max_files", UserMaxFiles)
 		return "", ErrQuotaExceeded
 	}
 	var totalBytes int64
@@ -471,11 +468,17 @@ func (s *Service) UploadFile(ctx context.Context, userID int, file multipart.Fil
 		totalBytes += obj.Size
 	}
 	if totalBytes+header.Size > UserQuotaBytes {
-		log.Printf("DEBUG: Byte quota exceeded for user %d: %d + %d > %d", userID, totalBytes, header.Size, UserQuotaBytes)
+		slog.Warn("upload byte quota exceeded",
+			"user_id", userID,
+			"total_bytes", totalBytes,
+			"file_size", header.Size,
+			"quota_bytes", UserQuotaBytes,
+		)
 		return "", ErrQuotaExceeded
 	}
 
-	log.Printf("DEBUG: Uploading %s as %s to bucket %s", header.Filename, objectName, bucket)
+	slog.Debug("storing uploaded file",
+		"user_id", userID, "object", objectName, "bucket", bucket)
 
 	// 6. Store with canonical content type (not client-supplied).
 	if err := s.storage.Put(
@@ -486,14 +489,14 @@ func (s *Service) UploadFile(ctx context.Context, userID int, file multipart.Fil
 		header.Size,
 		contentType,
 	); err != nil {
-		log.Printf("DEBUG: Failed to upload file to SeaweedFS: %v", err)
+		slog.Error("failed to upload file to storage", "user_id", userID, "error", err)
 		return "", fmt.Errorf("uploading to storage: %w", err)
 	}
 
 	// create a URL that goes through my server instead of direct storage access
 	// this gives me control over who can access the files
 	url := fmt.Sprintf("/api/protected/files/%s/%s", bucket, objectName)
-	log.Printf("DEBUG: File uploaded successfully, URL: %s", url)
+	slog.Debug("file stored", "user_id", userID, "object", objectName)
 	return url, nil
 }
 
@@ -644,7 +647,7 @@ func (s *Service) LoginOrRegisterWithGoogle(ctx context.Context, code string) (a
 		}
 	}
 	if !emailVerified {
-		log.Printf("DEBUG: Google login rejected - email not verified for %s", email)
+		slog.Warn("google login rejected: email not verified")
 		return "", "", errors.New("email not verified by Google")
 	}
 
@@ -654,7 +657,7 @@ func (s *Service) LoginOrRegisterWithGoogle(ctx context.Context, code string) (a
 	// Case A: User does NOT exist in our DB.
 	if err != nil {
 		// If the error is anything other than "not found", it's a real DB problem.
-		log.Printf("DEBUG: FindByEmail error: %v (type: %T)", err, err)
+		slog.Debug("google user lookup error", "error", err)
 		if err != store.ErrUserNotFound {
 			return "", "", err
 		}
@@ -724,7 +727,7 @@ func (s *Service) issueAndSaveTokens(u *models.User) (accessToken, refreshToken 
 // Login handles user authentication with email and password
 // this is the main login function that validates credentials and issues tokens
 func (s *Service) Login(mail, password string) (accessToken, refreshToken string, err error) {
-	log.Printf("DEBUG: Login attempt for email: %s", mail)
+	slog.Debug("login attempt")
 
 	// first, try to find the user by email
 	u, err := s.store.FindByEmail(mail)
@@ -736,23 +739,23 @@ func (s *Service) Login(mail, password string) (accessToken, refreshToken string
 			// Run CheckPassword against a dummy hash so the timing is the same
 			// as a real password check (mitigates user enumeration via timing).
 			_ = CheckPassword(dummyBcryptHash(), password)
-			log.Printf("DEBUG: Login failed - user not found: %s", mail)
+			slog.Debug("login failed: user not found")
 			return "", "", ErrInvalidCredentials
 		}
-		log.Printf("DEBUG: Login failed - database error: %v", err)
+		slog.Error("login failed: database error", "error", err)
 		return "", "", ErrInvalidCredentials
 	}
 
 	// check if this is a local account (not Google login)
 	// if someone tries to login with password but they used Google, tell them to use Google
 	if u.Provider != "local" {
-		log.Printf("DEBUG: Login failed - account uses %s provider, not local", u.Provider)
+		slog.Debug("login failed: non-local provider", "provider", u.Provider)
 		return "", "", fmt.Errorf("ACCOUNT ASSOCIATED WITH THIS EMAIL EXISTS SIGN IN USING %s", strings.ToUpper(u.Provider))
 	}
 
 	// verify the password is correct
 	if !CheckPassword(u.HashedPassword, password) {
-		log.Printf("DEBUG: Login failed - invalid password for %s", mail)
+		slog.Debug("login failed: invalid credentials")
 		return "", "", ErrInvalidCredentials
 	}
 
@@ -761,18 +764,18 @@ func (s *Service) Login(mail, password string) (accessToken, refreshToken string
 	if err == nil && cost < BcryptCost {
 		newHash, err := HashPassword(password)
 		if err != nil {
-			log.Printf("DEBUG: Failed to rehash password for %s: %v", mail, err)
+			slog.Warn("failed to rehash password on login", "user_id", u.ID, "error", err)
 		} else {
 			u.HashedPassword = newHash
 			if err := s.store.Update(u); err != nil {
-				log.Printf("DEBUG: Failed to update rehashed password for %s: %v", mail, err)
+				slog.Warn("failed to update rehashed password", "user_id", u.ID, "error", err)
 			} else {
-				log.Printf("DEBUG: Rehashed password for %s to cost %d", mail, BcryptCost)
+				slog.Info("password rehashed on login", "user_id", u.ID, "cost", BcryptCost)
 			}
 		}
 	}
 
-	log.Printf("DEBUG: Login successful for %s, issuing tokens", mail)
+	slog.Info("login succeeded", "user_id", u.ID)
 	// if all checks pass, create and return the tokens
 	return s.issueAndSaveTokens(u)
 }
@@ -790,7 +793,7 @@ func (s *Service) VerifyCode(email, code string) error {
 	if err := s.store.Create(&models.User{
 		Email: email, HashedPassword: hashed, Provider: "local",
 	}); err != nil {
-		log.Printf("DEBUG: User creation failed: %v", err)
+		slog.Error("failed to create user", "error", err)
 		return err
 	}
 
@@ -827,7 +830,8 @@ func (s *Service) ValidateObjectName(name string) error {
 func requiredEnv(key string) string {
 	value := strings.TrimSpace(os.Getenv(key))
 	if value == "" {
-		log.Fatalf("CRITICAL: Missing required env var: %s", key)
+		slog.Error("missing required env var", "key", key)
+		os.Exit(1)
 	}
 	return value
 }
