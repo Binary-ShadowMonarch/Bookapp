@@ -11,6 +11,7 @@ const rateLimited = new Counter('rate_limited_requests');
 const totalRequests = new Counter('total_requests');
 
 export const options = {
+  summaryTrendStats: ['avg', 'min', 'med', 'p(50)', 'p(90)', 'p(95)', 'p(99)', 'max'],
   thresholds: {
     rate_limited_requests: ['count>0'], // expect some 429s
   },
