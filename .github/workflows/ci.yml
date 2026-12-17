@@ -72,12 +72,17 @@ jobs:
         ports:
           - 5432:5432
         options: >-
-          --health-cmd pg_isready
+          --health-cmd "pg_isready -h 127.0.0.1 -U bookapp"
           --health-interval 10s
           --health-timeout 5s
           --health-retries 5
     env:
-      DATABASE_URL: postgres://bookapp:bookapp@localhost:5432/bookapp?sslmode=disable
+      PGHOST: localhost
+      PGPORT: "5432"
+      PGUSER: bookapp
+      PGPASSWORD: bookapp
+      PGDATABASE: bookapp
+      PGSSLMODE: disable
       JWT_SECRET: ci-test-secret-ci-test-secret-ci-test
     steps:
       - name: Checkout code
@@ -102,7 +107,9 @@ jobs:
         run: go run ./cmd/server migrate
 
       - name: Test with integration tag and coverage
-        run: go test -race -tags integration -coverprofile=coverage.out ./...
+        run: |
+          export DATABASE_URL="postgres://${PGUSER}:${PGPASSWORD}@${PGHOST}:${PGPORT}/${PGDATABASE}?sslmode=disable"
+          go test -race -tags integration -coverprofile=coverage.out ./...
 
       - name: Print coverage summary
         run: |
