@@ -5,6 +5,7 @@
 	import EpubUpload from '../../lib/EpubUpload.svelte';
 	import BookReader from '../../lib/BookReader.svelte';
 	import { epubParser } from '$lib/epub-parser-pool';
+	import { mergeLibraryPages, type LibraryFileInfo, type LibraryPage } from '$lib/library';
 	import { onMount, onDestroy } from 'svelte';
 	import { goto } from '$app/navigation';
 	import { LogOut, Settings, HelpCircle, User, Store } from 'lucide-svelte';
@@ -39,6 +40,9 @@
 	let isAuthenticating = $state(true);
 	let isAuthenticated = $state(false);
 	let booksLoaded = $state(false);
+	let libraryError = $state<string | null>(null);
+
+	const LIBRARY_PAGE_SIZE = 100;
 
 	// --- LIFECYCLE & DATA FETCHING ---
 	onMount(async () => {
@@ -108,17 +112,34 @@
 		}
 	}
 
+	async function fetchLibraryFiles(): Promise<LibraryFileInfo[]> {
+		const pages: LibraryPage[] = [];
+		let offset = 0;
+
+		for (;;) {
+			const res = await fetch(
+				`/api/protected/library?limit=${LIBRARY_PAGE_SIZE}&offset=${offset}`,
+				{ credentials: 'include' }
+			);
+			if (!res.ok) throw new Error('Failed to fetch library');
+
+			const page: LibraryPage = await res.json();
+			pages.push(page);
+			if (!page.has_more || !page.files || page.files.length === 0) break;
+			offset += page.files.length;
+		}
+
+		return mergeLibraryPages(pages);
+	}
+
 	async function loadExistingBooks() {
 		// Only load if not already loaded
 		if (booksLoaded) return;
 
 		isLoading = true;
 		try {
-			const res = await fetch('/api/protected/library', { credentials: 'include' });
-			if (!res.ok) throw new Error('Failed to fetch library');
-
-			const { files } = await res.json();
-			if (!files || files.length === 0) {
+			const files = await fetchLibraryFiles();
+			if (files.length === 0) {
 				books = [];
 				return;
 			}
@@ -220,6 +241,41 @@
 			}
 			return book;
 		});
+	}
+
+	async function handleDeleteBook(bookId: string) {
+		const book = books.find((b) => b.id === bookId);
+		if (!book) return;
+
+		if (
+			!window.confirm(
+				`Delete "${book.title}"? This removes the book and its saved reading progress.`
+			)
+		) {
+			return;
+		}
+
+		libraryError = null;
+		try {
+			const res = await fetch(book.fileUrl, { method: 'DELETE', credentials: 'include' });
+			if (res.status === 204) {
+				books = books.filter((b) => b.id !== book.id);
+				if (currentBookId === book.id) {
+					showReader = false;
+					currentBookId = '';
+					currentBookUrl = '';
+				}
+				return;
+			}
+
+			const detail = (await res.text()).trim();
+			libraryError = detail
+				? `Could not delete "${book.title}": ${detail}`
+				: `Could not delete "${book.title}" (HTTP ${res.status}).`;
+		} catch (e) {
+			console.error('Error deleting book:', e);
+			libraryError = `Could not delete "${book.title}". Please try again.`;
+		}
 	}
 
 	async function logout() {
@@ -329,6 +385,14 @@
 		</NavBar>
 		<div class="flex min-h-screen flex-col items-center justify-center py-4 pt-32">
 			<div class="mx-auto w-full px-2 md:px-4">
+				{#if libraryError}
+					<div
+						role="alert"
+						class="mx-auto mb-4 max-w-xl rounded-lg border border-red-300 bg-red-50 px-4 py-3 text-sm text-red-800 dark:border-red-700 dark:bg-red-900/40 dark:text-red-100"
+					>
+						{libraryError}
+					</div>
+				{/if}
 				{#if isLoading}
 					<div class="flex flex-col items-center justify-center space-y-4 text-center">
 						<div class="loading loading-ring loading-lg text-white"></div>
@@ -339,7 +403,7 @@
 						class="grid grid-cols-2 gap-x-4 gap-y-6 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6"
 					>
 						{#each filteredBooks as book (book.id)}
-							<BookCard {...book} onOpenBook={handleOpenBook} />
+							<BookCard {...book} onOpenBook={handleOpenBook} onDeleteBook={handleDeleteBook} />
 						{/each}
 					</div>
 				{:else}
