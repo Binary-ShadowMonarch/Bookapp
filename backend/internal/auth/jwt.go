@@ -5,7 +5,7 @@ package auth
 import (
 	"errors"
 	"fmt"
-	"log"
+	"log/slog"
 	"os"
 	"time"
 
@@ -39,7 +39,8 @@ type Claims struct {
 func getJwtSecret() []byte {
 	secret := os.Getenv("JWT_SECRET")
 	if secret == "" {
-		log.Fatal("JWT_SECRET is not set")
+		slog.Error("JWT_SECRET is not set")
+		os.Exit(1)
 	}
 	return []byte(secret)
 }
@@ -48,8 +49,6 @@ func getJwtSecret() []byte {
 // I use this to create both access tokens and refresh tokens
 // the tokenType and ttl parameters determine what the token is good for and how long it lasts
 func CreateToken(email string, userID int, tokenType string, ttl time.Duration) (string, error) {
-	log.Printf("DEBUG: Creating %s JWT token for %s with TTL %v", tokenType, email, ttl)
-
 	// create the claims (data) that will be stored in the token
 	claims := &Claims{
 		Email:  email,
@@ -68,9 +67,8 @@ func CreateToken(email string, userID int, tokenType string, ttl time.Duration) 
 	tokenString, err := tok.SignedString(getJwtSecret())
 
 	if err != nil {
-		log.Printf("DEBUG: Failed to create JWT token for %s: %v", email, err)
-	} else {
-		log.Printf("DEBUG: Successfully created JWT token for %s", email)
+		slog.Error("failed to create JWT token",
+			"user_id", userID, "token_type", tokenType, "error", err)
 	}
 
 	return tokenString, err
@@ -79,8 +77,6 @@ func CreateToken(email string, userID int, tokenType string, ttl time.Duration) 
 // ParseToken verifies and parses a JWT token
 // I use this to check if a token is valid, is the expected type, and get the user's email from it
 func ParseToken(tokenStr, wantType string) (*Claims, error) {
-	log.Printf("DEBUG: Parsing JWT token")
-
 	// pin the signing algorithm and verify the signature with my secret
 	parser := jwt.NewParser(jwt.WithValidMethods([]string{jwt.SigningMethodHS256.Alg()}))
 	tok, err := parser.ParseWithClaims(tokenStr, &Claims{}, func(token *jwt.Token) (interface{}, error) {
@@ -88,7 +84,7 @@ func ParseToken(tokenStr, wantType string) (*Claims, error) {
 	})
 
 	if err != nil || !tok.Valid {
-		log.Printf("DEBUG: JWT token parsing failed: %v", err)
+		slog.Debug("jwt token parsing failed", "error", err)
 		if err == nil {
 			err = errors.New("invalid token")
 		}
@@ -113,6 +109,6 @@ func ParseToken(tokenStr, wantType string) (*Claims, error) {
 		return nil, errors.New("missing exp claim")
 	}
 
-	log.Printf("DEBUG: Successfully parsed JWT token for %s", claims.Email)
+	slog.Debug("jwt token parsed", "user_id", claims.UserID)
 	return claims, nil
 }
