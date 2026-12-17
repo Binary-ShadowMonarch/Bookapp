@@ -46,6 +46,7 @@ func NewRouter(svc *auth.Service) http.Handler {
 	// Library and profile routes
 	protectedMux.Handle("/library", defaultDeadlines(LibraryHandler(svc)))
 	protectedMux.Handle("/library/", defaultDeadlines(LibraryHandler(svc)))
+	protectedMux.Handle("/library/progress", defaultDeadlines(ProgressHandler(svc)))
 	protectedMux.Handle("/profile", defaultDeadlines(ProfileHandler(svc)))
 
 	// Upload route: longer deadlines for large files (10 min read, 11 min write)
